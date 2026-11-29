@@ -14,22 +14,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 /** Streams HTTP media directly into the destination path requested by TDLib. */
 public final class TdLibGeneratedFileHandler {
-    private static final String CONVERSION_PREFIX = "instagram-direct-url-stream-v1:";
-
-    public static String conversionForUrl(String url) {
-        return CONVERSION_PREFIX + android.util.Base64.encodeToString(
-                url.getBytes(java.nio.charset.StandardCharsets.UTF_8),
-                android.util.Base64.URL_SAFE | android.util.Base64.NO_WRAP | android.util.Base64.NO_PADDING);
-    }
-
-    private static String urlFromConversion(String conversion) {
-        if (conversion == null || !conversion.startsWith(CONVERSION_PREFIX)) return null;
-        try {
-            String encoded = conversion.substring(CONVERSION_PREFIX.length());
-            byte[] decoded = android.util.Base64.decode(encoded, android.util.Base64.URL_SAFE | android.util.Base64.NO_WRAP);
-            return new String(decoded, java.nio.charset.StandardCharsets.UTF_8);
-        } catch (Throwable ignored) { return null; }
-    }
+    private static final String URL_CONVERSION = "#url#";
     private static final int BUFFER_SIZE = 64 * 1024;
     private static final long PROGRESS_INTERVAL_BYTES = 1024L * 1024L;
 
@@ -53,7 +38,8 @@ public final class TdLibGeneratedFileHandler {
     }
     public void handleStart(TdApi.UpdateFileGenerationStart update) {
         if(update==null) return;
-        String url=urlFromConversion(update.conversion); long id=update.generationId; String path=update.destinationPath;
+        if (!URL_CONVERSION.equals(update.conversion)) return;
+        String url=update.originalPath; long id=update.generationId; String path=update.destinationPath;
         if(url==null || !(url.startsWith("https://")||url.startsWith("http://")) || path==null || path.isEmpty()) {
             finishError(id,url,"Invalid source URL or TDLib destination path."); return;
         }
