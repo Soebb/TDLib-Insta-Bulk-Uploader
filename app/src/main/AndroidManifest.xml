@@ -3,7 +3,7 @@
  <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
  <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC"/>
  <uses-permission android:name="android.permission.WAKE_LOCK"/>
- <application android:theme="@android:style/Theme.Material.Light.NoActionBar" android:label="TDLib Upload Test" android:allowBackup="false" android:supportsRtl="true">
+ <application android:extractNativeLibs="true" android:theme="@android:style/Theme.Material.Light.NoActionBar" android:label="TDLib Upload Test" android:allowBackup="false" android:supportsRtl="true">
   <service android:name=".UploadForegroundService" android:exported="false" android:foregroundServiceType="dataSync"/>
   <activity android:name=".MainActivity" android:exported="true">
    <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
