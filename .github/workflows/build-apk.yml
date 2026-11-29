@@ -5,6 +5,7 @@ on:
   push:
     branches:
       - lean-native-downloader
+      - instagram-rate-limit-options
     paths:
       - "app/**"
       - "build.gradle"
@@ -60,7 +61,7 @@ jobs:
       - name: Upload debug APK as Actions artifact
         uses: actions/upload-artifact@v4
         with:
-          name: tdlib-lean-native-debug-apk
+          name: tdlib-instagram-rate-limit-debug-apk
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
 
