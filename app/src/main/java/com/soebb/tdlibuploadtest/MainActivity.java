@@ -61,12 +61,13 @@ public class MainActivity extends Activity {
     private final HashSet<Long> completedUploadMessageIds = new HashSet<>();
     private static final class UploadProgressTrack {
         final String name;
-        final long totalBytes;
+        volatile long totalBytes;
         int lastLoggedStep = 0;
         long lastUploadedBytes = 0L;
         final long startedAtNanos = System.nanoTime();
         volatile long streamCompletedAtNanos = 0L;
         volatile long generationFinishAckAtNanos = 0L;
+        volatile boolean remoteUploadCompleted = false;
         volatile long uploadStartedAtNanos = 0L;
         boolean firstFileUpdateLogged = false;
         boolean uploadStartLogged = false;
@@ -692,7 +693,10 @@ public class MainActivity extends Activity {
                 @Override public void onStreamCompleted(String url, long bytes, long streamElapsedMs) {
                     UploadProgressTrack track;
                     synchronized (uploadTracksByOriginalUrl) { track = uploadTracksByOriginalUrl.get(url); }
-                    if (track != null) track.streamCompletedAtNanos = System.nanoTime();
+                    if (track != null) {
+                        track.streamCompletedAtNanos = System.nanoTime();
+                        armUploadStallTimeout(track);
+                    }
                     log("Direct stream completed: " + mediaDisplayName(url) + " (" + formatBytes(bytes) + ") in " + (streamElapsedMs / 1000.0) + " s. Sending FinishFileGeneration to TDLib; waiting for acknowledgement.");
                 }
                 @Override public void onGenerationFinishResult(String url, long elapsedMs, boolean success, String error) {
@@ -797,7 +801,7 @@ public class MainActivity extends Activity {
     }
 
     private void armUploadStallTimeout(UploadProgressTrack track) {
-        if (track == null || UPLOAD_STALL_TIMEOUT_MS <= 0L) return;
+        if (track == null || UPLOAD_STALL_TIMEOUT_MS <= 0L || track.streamCompletedAtNanos <= 0L) return;
         synchronized (track) {
             if (track.finished || track.timeoutTriggered) return;
             if (track.timeoutRunnable != null) mainHandler.removeCallbacks(track.timeoutRunnable);
@@ -850,8 +854,11 @@ public class MainActivity extends Activity {
             track.timeoutTriggered = true;
             track.timeoutRunnable = null;
         }
-        String reason = "No upload progress for " + (UPLOAD_STALL_TIMEOUT_MS / 1000L)
-            + " seconds; file upload stalled: " + track.name;
+        String reason = track.remoteUploadCompleted
+            ? "Telegram completed the remote file upload but did not confirm message sending within "
+                + (UPLOAD_STALL_TIMEOUT_MS / 1000L) + " seconds: " + track.name
+            : "No new Telegram upload bytes for " + (UPLOAD_STALL_TIMEOUT_MS / 1000L)
+                + " seconds after source streaming completed: " + track.name;
         log("UPLOAD TIMEOUT. " + reason);
         if (bulkUploadRunning) {
             bulkUploadAmbiguous = true;
@@ -940,8 +947,15 @@ public class MainActivity extends Activity {
             }
         }
         if (file.remote == null) return;
-        long total = track.totalBytes > 1 ? track.totalBytes : Math.max(1L, file.size);
+        // TDLib's File.size is authoritative; extractor metadata can be approximate.
+        if (file.size > 0L) track.totalBytes = file.size;
+        long total = Math.max(1L, track.totalBytes > 1L ? track.totalBytes : file.size);
         long sent = Math.max(0L, file.remote.uploadedSize);
+        boolean remoteCompleted = file.remote.isUploadingCompleted;
+        if (remoteCompleted && !track.remoteUploadCompleted) {
+            track.remoteUploadCompleted = true;
+            log("Telegram confirmed remote file upload complete for " + track.name + ". Waiting for message-send confirmation.");
+        }
         if (file.remote.isUploadingActive || sent > 0L) {
             boolean logStart=false;
             synchronized (track) {
@@ -964,10 +978,14 @@ public class MainActivity extends Activity {
             madeProgress = sent > track.lastUploadedBytes;
             if (madeProgress) track.lastUploadedBytes = sent;
         }
-        if (madeProgress) refreshUploadStallTimeouts(track);
-        int percent = (int) Math.min(100L, sent * 100L / total);
+        if (madeProgress && track.streamCompletedAtNanos > 0L) refreshUploadStallTimeouts(track);
+        // Never show 100% from byte-count estimates. Reserve it for TDLib's
+        // explicit isUploadingCompleted state; cap active transfer at 99%.
+        int percent = remoteCompleted ? 100 : (int) Math.min(99L, sent * 100L / total);
         int step = percent / 10;
-        if (step > track.lastLoggedStep) {
+        if (remoteCompleted) {
+            track.lastLoggedStep = 10;
+        } else if (step > track.lastLoggedStep) {
             for (int completedStep = track.lastLoggedStep + 1; completedStep <= step; completedStep++)
                 log("Upload [" + track.name + "]: " + (completedStep * 10) + "%");
             track.lastLoggedStep = step;
