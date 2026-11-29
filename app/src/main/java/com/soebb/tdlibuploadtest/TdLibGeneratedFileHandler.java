@@ -172,9 +172,15 @@ public final class TdLibGeneratedFileHandler {
         final long finishRequestedAt = System.nanoTime();
         try {
             client.send(new TdApi.SetFileGenerationProgress(id, bytes, bytes), progressResponse -> {
+                if (job.cancelled.get()) return;
                 if (!(progressResponse instanceof TdApi.Ok)) {
-                    completeFinishCallback(id, url, job, finishRequestedAt, false,
-                        responseError("TDLib rejected final generated-file progress", progressResponse));
+                    String message = responseError("TDLib rejected final generated-file progress", progressResponse);
+                    try {
+                        client.send(new TdApi.FinishFileGeneration(id, new TdApi.Error(500, message)),
+                            ignored -> completeFinishCallback(id, url, job, finishRequestedAt, false, message));
+                    } catch (Throwable error) {
+                        completeFinishCallback(id, url, job, finishRequestedAt, false, message + "; " + errorMessage(error));
+                    }
                     return;
                 }
 
@@ -183,6 +189,7 @@ public final class TdLibGeneratedFileHandler {
 
                 try {
                     client.send(new TdApi.FinishFileGeneration(id, null), response -> {
+                        if (job.cancelled.get()) return;
                         if (response instanceof TdApi.Ok) {
                             completeFinishCallback(id, url, job, finishRequestedAt, true, null);
                         } else {
@@ -195,7 +202,13 @@ public final class TdLibGeneratedFileHandler {
                 }
             });
         } catch (Throwable error) {
-            completeFinishCallback(id, url, job, finishRequestedAt, false, errorMessage(error));
+            String message = errorMessage(error);
+            try {
+                client.send(new TdApi.FinishFileGeneration(id, new TdApi.Error(500, message)),
+                    ignored -> completeFinishCallback(id, url, job, finishRequestedAt, false, message));
+            } catch (Throwable finishError) {
+                completeFinishCallback(id, url, job, finishRequestedAt, false, message + "; " + errorMessage(finishError));
+            }
         }
     }
 
