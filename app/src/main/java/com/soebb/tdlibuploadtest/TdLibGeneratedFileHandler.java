@@ -38,6 +38,8 @@ public final class TdLibGeneratedFileHandler {
         final AtomicBoolean terminal = new AtomicBoolean(false);
         volatile HttpURLConnection connection;
         volatile InputStream inputStream;
+        volatile long lastProgressCallbackAtMs = 0L;
+        volatile int lastProgressCallbackPercent = -1;
     }
 
     private final Client client;
@@ -151,7 +153,9 @@ public final class TdLibGeneratedFileHandler {
                         return;
                     }
 
-                    if (listener != null) listener.onProgress(url, nextOffset, total);
+                    if (listener != null && shouldReportProgress(job, nextOffset, total)) {
+                        listener.onProgress(url, nextOffset, total);
+                    }
                     executor.execute(() ->
                         readAndForwardNext(id, url, job, input, total, nextOffset, startedAt));
                 });
@@ -159,6 +163,21 @@ public final class TdLibGeneratedFileHandler {
         } catch (Throwable error) {
             if (!job.cancelled.get()) failJob(id, url, job, errorMessage(error));
         }
+    }
+
+    private boolean shouldReportProgress(Job job, long downloaded, long total) {
+        if (total <= 0L) return false;
+        int percent = (int) Math.min(100L, downloaded * 100L / total);
+        long now = android.os.SystemClock.elapsedRealtime();
+        int previousPercent = job.lastProgressCallbackPercent;
+        long previousTime = job.lastProgressCallbackAtMs;
+        if (percent >= 100 || previousPercent < 0 || percent / 5 > previousPercent / 5
+                || now - previousTime >= 2000L) {
+            job.lastProgressCallbackPercent = percent;
+            job.lastProgressCallbackAtMs = now;
+            return true;
+        }
+        return false;
     }
 
     private void finishStream(long id, String url, Job job, long total, long bytes, long startedAt) {
