@@ -7,6 +7,7 @@ on:
       - instagram-bulk-tdlib-chaquopy
       - tdlib-direct-url-upload
       - tdlib-upload-timing-diagnostics
+      - tdlib-buffered-stream-upload
     paths:
       - "app/**"
       - "build.gradle"
