@@ -340,7 +340,7 @@ public final class NativeBulkEngine {
         YoutubeDLRequest request=new YoutubeDLRequest(url);
         request.addOption("--no-warnings");request.addOption("--no-mtime");request.addOption("--continue");request.addOption("--newline");
         request.addOption("--retries","2");request.addOption("--fragment-retries","2");
-        request.addOption("--socket-timeout","30");request.addOption("-N","4");request.addOption("--progress-delta","0.5");
+        request.addOption("--socket-timeout","30");request.addOption("-N","1");request.addOption("--progress-delta","0.5");
         // Throttle extractor requests and add extractor-level retries for transient Instagram rate limits.
         request.addOption("--sleep-requests","2");request.addOption("--sleep-interval","3");request.addOption("--max-sleep-interval","6");
         request.addOption("--extractor-retries","3");
