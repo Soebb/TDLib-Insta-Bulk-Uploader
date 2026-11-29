@@ -2,21 +2,28 @@ package com.soebb.tdlibuploadtest;
 
 import org.drinkless.tdlib.Client;
 import org.drinkless.tdlib.TdApi;
-import java.io.File;
-import java.io.FileOutputStream;
+
 import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.util.Arrays;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
 
-/** Streams HTTP media directly into the destination path requested by TDLib. */
+/**
+ * Downloads media in bounded chunks and feeds each chunk to TDLib immediately.
+ *
+ * TDLib receives partial-generation progress after every written chunk. Its
+ * FileManager can then upload the available local prefix while later chunks
+ * are still being downloaded.
+ */
 public final class TdLibGeneratedFileHandler {
     private static final String URL_CONVERSION = "#url#";
-    private static final int BUFFER_SIZE = 64 * 1024;
-    private static final long PROGRESS_INTERVAL_BYTES = 1024L * 1024L;
+    // One bounded chunk is in flight at a time. This also applies backpressure
+    // when TDLib's local write path is slower than the source HTTP connection.
+    private static final int BUFFER_SIZE = 512 * 1024;
 
     public interface Listener {
         void onStarted(String url, String destinationPath);
@@ -25,96 +32,225 @@ public final class TdLibGeneratedFileHandler {
         void onGenerationFinishResult(String url, long finishRequestElapsedMs, boolean success, String error);
         void onError(String url, String error);
     }
+
     private static final class Job {
         final AtomicBoolean cancelled = new AtomicBoolean(false);
+        final AtomicBoolean terminal = new AtomicBoolean(false);
         volatile HttpURLConnection connection;
+        volatile InputStream inputStream;
     }
+
     private final Client client;
     private final Listener listener;
     private final ExecutorService executor = Executors.newCachedThreadPool();
     private final ConcurrentHashMap<Long, Job> jobs = new ConcurrentHashMap<>();
 
     public TdLibGeneratedFileHandler(Client client, Listener listener) {
-        this.client=client; this.listener=listener;
+        this.client = client;
+        this.listener = listener;
     }
+
     public void handleStart(TdApi.UpdateFileGenerationStart update) {
-        if(update==null) return;
-        if (!URL_CONVERSION.equals(update.conversion)) return;
-        String url=update.originalPath; long id=update.generationId; String path=update.destinationPath;
-        if(url==null || !(url.startsWith("https://")||url.startsWith("http://")) || path==null || path.isEmpty()) {
-            finishError(id,url,"Invalid source URL or TDLib destination path."); return;
+        if (update == null || !URL_CONVERSION.equals(update.conversion)) return;
+
+        String url = update.originalPath;
+        long id = update.generationId;
+        if (url == null || !(url.startsWith("https://") || url.startsWith("http://"))) {
+            finishError(id, url, "Invalid source URL.");
+            return;
         }
-        Job job=new Job(); Job old=jobs.put(id,job); if(old!=null) cancel(old);
-        listener.onStarted(url,path);
-        executor.execute(() -> stream(id,url,path,job));
+
+        Job job = new Job();
+        Job old = jobs.put(id, job);
+        if (old != null) cancel(old);
+
+        if (listener != null) listener.onStarted(url, update.destinationPath);
+        executor.execute(() -> openSource(id, url, job));
     }
+
     public void handleStop(TdApi.UpdateFileGenerationStop update) {
-        if(update==null)return; Job job=jobs.remove(update.generationId); if(job!=null)cancel(job);
+        if (update == null) return;
+        Job job = jobs.remove(update.generationId);
+        if (job != null) cancel(job);
     }
-    private void stream(long id,String url,String path,Job job) {
-        File destination=new File(path); long count=0L,total=0L; boolean done=false;
-        final long streamStartedAt=System.nanoTime();
+
+    private void openSource(long id, String url, Job job) {
+        final long startedAt = System.nanoTime();
         try {
-            File parent=destination.getParentFile();
-            if(parent!=null&&!parent.exists()&&!parent.mkdirs())throw new IllegalStateException("Cannot create TDLib destination directory.");
-            HttpURLConnection c=(HttpURLConnection)new URL(url).openConnection(); job.connection=c;
-            c.setInstanceFollowRedirects(true); c.setConnectTimeout(20000); c.setReadTimeout(30000);
-            c.setRequestMethod("GET");
-            c.setRequestProperty("User-Agent","Mozilla/5.0 (Linux; Android 12) AppleWebKit/537.36 Chrome/131.0 Mobile Safari/537.36");
-            c.setRequestProperty("Referer","https://www.instagram.com/"); c.setRequestProperty("Accept","*/*");
-            int status=c.getResponseCode(); if(status<200||status>=300)throw new IllegalStateException("Media server returned HTTP "+status);
-            total=Math.max(0L,c.getContentLengthLong());
-            byte[] buffer=new byte[BUFFER_SIZE]; long last=0L;
-            try(InputStream in=c.getInputStream();FileOutputStream out=new FileOutputStream(destination,false)){
-                int n; while((n=in.read(buffer))!=-1){
-                    if(job.cancelled.get()||Thread.currentThread().isInterrupted())throw new InterruptedException("TDLib cancelled file generation.");
-                    out.write(buffer,0,n); count+=n;
-                    if(count-last>=PROGRESS_INTERVAL_BYTES){
-                        last=count; client.send(new TdApi.SetFileGenerationProgress(id,total,count),ignored->{});
-                        listener.onProgress(url,count,total);
-                    }
-                }
-                out.flush();
+            if (job.cancelled.get()) return;
+
+            HttpURLConnection connection = (HttpURLConnection) new URL(url).openConnection();
+            job.connection = connection;
+            connection.setInstanceFollowRedirects(true);
+            connection.setConnectTimeout(20000);
+            connection.setReadTimeout(30000);
+            connection.setRequestMethod("GET");
+            connection.setRequestProperty("User-Agent",
+                "Mozilla/5.0 (Linux; Android 12) AppleWebKit/537.36 Chrome/131.0 Mobile Safari/537.36");
+            connection.setRequestProperty("Referer", "https://www.instagram.com/");
+            connection.setRequestProperty("Accept", "*/*");
+
+            int status = connection.getResponseCode();
+            if (status < 200 || status >= 300) {
+                throw new IllegalStateException("Media server returned HTTP " + status);
             }
-            if(job.cancelled.get())throw new InterruptedException("TDLib cancelled file generation.");
-            client.send(new TdApi.SetFileGenerationProgress(id,total>0?total:count,count),ignored->{});
-            done=true;
-            long streamElapsedMs=(System.nanoTime()-streamStartedAt)/1_000_000L;
-            listener.onStreamCompleted(url,count,streamElapsedMs);
-            final long finishRequestedAt=System.nanoTime();
-            try {
-                client.send(new TdApi.FinishFileGeneration(id,null),response -> {
-                    long finishElapsedMs=(System.nanoTime()-finishRequestedAt)/1_000_000L;
-                    if(response instanceof TdApi.Error) {
-                        listener.onGenerationFinishResult(url,finishElapsedMs,false,((TdApi.Error)response).message);
-                    } else if(response instanceof TdApi.Ok) {
-                        listener.onGenerationFinishResult(url,finishElapsedMs,true,null);
-                    } else {
-                        listener.onGenerationFinishResult(url,finishElapsedMs,false,
-                            "Unexpected TDLib response: "+(response==null?"null":response.getClass().getSimpleName()));
-                    }
-                });
-            } catch(Throwable finishError) {
-                String message=finishError.getMessage()==null?finishError.getClass().getSimpleName():finishError.getMessage();
-                listener.onGenerationFinishResult(url,(System.nanoTime()-finishRequestedAt)/1_000_000L,false,message);
-            }
-        } catch(InterruptedException cancelled){Thread.currentThread().interrupt();}
-        catch(Throwable error){
-            if(!job.cancelled.get()){
-                String message=error.getMessage()==null?error.getClass().getSimpleName():error.getMessage();
-                finishError(id,url,message); listener.onError(url,message);
-            }
-            try{destination.delete();}catch(Throwable ignored){}
-        } finally {
-            if(job.connection!=null)job.connection.disconnect();
-            jobs.remove(id,job);
-            if(!done&&job.cancelled.get())try{destination.delete();}catch(Throwable ignored){}
+
+            long total = Math.max(0L, connection.getContentLengthLong());
+            InputStream input = connection.getInputStream();
+            job.inputStream = input;
+            if (job.cancelled.get()) return;
+
+            readAndForwardNext(id, url, job, input, total, 0L, startedAt);
+        } catch (Throwable error) {
+            if (!job.cancelled.get()) failJob(id, url, job, errorMessage(error));
         }
     }
-    private void finishError(long id,String url,String message){
-        try{client.send(new TdApi.FinishFileGeneration(id,new TdApi.Error(500,message)),ignored->{});}catch(Throwable ignored){}
-        if(listener!=null&&url!=null)listener.onError(url,message);
+
+    /**
+     * Reads one source chunk, waits for TDLib to persist it, publishes the new
+     * contiguous prefix, and only then schedules the next source read.
+     */
+    private void readAndForwardNext(long id, String url, Job job, InputStream input,
+                                    long total, long offset, long startedAt) {
+        if (job.cancelled.get() || job.terminal.get()) return;
+
+        final byte[] chunk;
+        try {
+            byte[] buffer = new byte[BUFFER_SIZE];
+            int count = input.read(buffer);
+            if (count == -1) {
+                finishStream(id, url, job, total, offset, startedAt);
+                return;
+            }
+            if (count == 0) {
+                executor.execute(() -> readAndForwardNext(id, url, job, input, total, offset, startedAt));
+                return;
+            }
+            chunk = Arrays.copyOf(buffer, count);
+        } catch (Throwable error) {
+            if (!job.cancelled.get()) failJob(id, url, job, errorMessage(error));
+            return;
+        }
+
+        final long nextOffset = offset + chunk.length;
+        try {
+            client.send(new TdApi.WriteGeneratedFilePart(id, offset, chunk), response -> {
+                if (job.cancelled.get() || job.terminal.get()) return;
+                if (!(response instanceof TdApi.Ok)) {
+                    failJob(id, url, job, responseError("TDLib could not write generated chunk", response));
+                    return;
+                }
+
+                // This update is what exposes the newly written prefix to
+                // TDLib's upload manager while generation is still in progress.
+                client.send(new TdApi.SetFileGenerationProgress(id, total, nextOffset), progressResponse -> {
+                    if (job.cancelled.get() || job.terminal.get()) return;
+                    if (!(progressResponse instanceof TdApi.Ok)) {
+                        failJob(id, url, job,
+                            responseError("TDLib rejected generated-file progress", progressResponse));
+                        return;
+                    }
+
+                    if (listener != null) listener.onProgress(url, nextOffset, total);
+                    executor.execute(() ->
+                        readAndForwardNext(id, url, job, input, total, nextOffset, startedAt));
+                });
+            });
+        } catch (Throwable error) {
+            if (!job.cancelled.get()) failJob(id, url, job, errorMessage(error));
+        }
     }
-    private void cancel(Job job){job.cancelled.set(true);if(job.connection!=null)job.connection.disconnect();}
-    public void close(){for(Job job:jobs.values())cancel(job);jobs.clear();executor.shutdownNow();}
+
+    private void finishStream(long id, String url, Job job, long total, long bytes, long startedAt) {
+        if (job.cancelled.get() || !job.terminal.compareAndSet(false, true)) return;
+
+        closeInput(job);
+        if (job.connection != null) job.connection.disconnect();
+
+        // Finalize the exact size, especially when the HTTP response didn't
+        // provide Content-Length and TDLib had been tracking an unknown size.
+        final long finishRequestedAt = System.nanoTime();
+        try {
+            client.send(new TdApi.SetFileGenerationProgress(id, bytes, bytes), progressResponse -> {
+                if (!(progressResponse instanceof TdApi.Ok)) {
+                    completeFinishCallback(id, url, job, finishRequestedAt, false,
+                        responseError("TDLib rejected final generated-file progress", progressResponse));
+                    return;
+                }
+
+                long streamElapsedMs = (System.nanoTime() - startedAt) / 1_000_000L;
+                if (listener != null) listener.onStreamCompleted(url, bytes, streamElapsedMs);
+
+                try {
+                    client.send(new TdApi.FinishFileGeneration(id, null), response -> {
+                        if (response instanceof TdApi.Ok) {
+                            completeFinishCallback(id, url, job, finishRequestedAt, true, null);
+                        } else {
+                            completeFinishCallback(id, url, job, finishRequestedAt, false,
+                                responseError("TDLib failed to finish generated file", response));
+                        }
+                    });
+                } catch (Throwable error) {
+                    completeFinishCallback(id, url, job, finishRequestedAt, false, errorMessage(error));
+                }
+            });
+        } catch (Throwable error) {
+            completeFinishCallback(id, url, job, finishRequestedAt, false, errorMessage(error));
+        }
+    }
+
+    private void completeFinishCallback(long id, String url, Job job, long requestedAt,
+                                        boolean success, String error) {
+        long elapsedMs = (System.nanoTime() - requestedAt) / 1_000_000L;
+        jobs.remove(id, job);
+        if (listener != null) listener.onGenerationFinishResult(url, elapsedMs, success, error);
+    }
+
+    private void failJob(long id, String url, Job job, String message) {
+        if (job.cancelled.get() || !job.terminal.compareAndSet(false, true)) return;
+        closeInput(job);
+        if (job.connection != null) job.connection.disconnect();
+        jobs.remove(id, job);
+        finishError(id, url, message);
+    }
+
+    private void finishError(long id, String url, String message) {
+        try {
+            client.send(new TdApi.FinishFileGeneration(id, new TdApi.Error(500, message)), ignored -> {});
+        } catch (Throwable ignored) {
+        }
+        if (listener != null && url != null) listener.onError(url, message);
+    }
+
+    private String responseError(String prefix, TdApi.Object response) {
+        if (response instanceof TdApi.Error) {
+            return prefix + ": " + ((TdApi.Error) response).message;
+        }
+        return prefix + ": unexpected TDLib response " +
+            (response == null ? "null" : response.getClass().getSimpleName());
+    }
+
+    private String errorMessage(Throwable error) {
+        return error.getMessage() == null ? error.getClass().getSimpleName() : error.getMessage();
+    }
+
+    private void closeInput(Job job) {
+        InputStream input = job.inputStream;
+        job.inputStream = null;
+        if (input != null) {
+            try { input.close(); } catch (Throwable ignored) {}
+        }
+    }
+
+    private void cancel(Job job) {
+        job.cancelled.set(true);
+        closeInput(job);
+        if (job.connection != null) job.connection.disconnect();
+    }
+
+    public void close() {
+        for (Job job : jobs.values()) cancel(job);
+        jobs.clear();
+        executor.shutdownNow();
+    }
 }
