@@ -69,6 +69,16 @@ public class MainActivity extends Activity {
         volatile long generationFinishAckAtNanos = 0L;
         volatile boolean remoteUploadCompleted = false;
         volatile long uploadStartedAtNanos = 0L;
+        // Low-volume diagnostic snapshot: source stream vs TDLib local/remote byte counters.
+        volatile long sourceBytes = 0L;
+        volatile long sourceTotalBytes = 0L;
+        volatile long lastFileSize = 0L;
+        volatile long lastExpectedSize = 0L;
+        volatile long lastLocalDownloadedPrefixSize = 0L;
+        volatile long lastLocalDownloadedSize = 0L;
+        volatile long lastRemoteUploadedSize = 0L;
+        volatile boolean lastRemoteUploadingActive = false;
+        volatile boolean lastRemoteUploadingCompleted = false;
         boolean firstFileUpdateLogged = false;
         boolean uploadStartLogged = false;
         long messageId = 0L;
@@ -688,13 +698,21 @@ public class MainActivity extends Activity {
                     log("TDLib requested direct media generation: " + mediaDisplayName(url));
                 }
                 @Override public void onProgress(String url, long downloaded, long total) {
+                    UploadProgressTrack track;
+                    synchronized (uploadTracksByOriginalUrl) { track = uploadTracksByOriginalUrl.get(url); }
+                    if (track != null) {
+                        track.sourceBytes = downloaded;
+                        if (total > 0L) track.sourceTotalBytes = total;
+                    }
                     if (total > 0) log("Direct stream [" + mediaDisplayName(url) + "]: " + Math.min(100L, downloaded * 100L / total) + "%");
                 }
                 @Override public void onStreamCompleted(String url, long bytes, long streamElapsedMs) {
                     UploadProgressTrack track;
                     synchronized (uploadTracksByOriginalUrl) { track = uploadTracksByOriginalUrl.get(url); }
                     if (track != null) {
+                        track.sourceBytes = bytes;
                         track.streamCompletedAtNanos = System.nanoTime();
+                        log(uploadSizeDiagnostic(track, "source stream completed"));
                         armUploadStallTimeout(track);
                     }
                     log("Direct stream completed: " + mediaDisplayName(url) + " (" + formatBytes(bytes) + ") in " + (streamElapsedMs / 1000.0) + " s. Sending FinishFileGeneration to TDLib; waiting for acknowledgement.");
@@ -849,6 +867,7 @@ public class MainActivity extends Activity {
     }
 
     private void handleUploadStallTimeout(UploadProgressTrack track) {
+        log(uploadSizeDiagnostic(track, "upload timeout"));
         synchronized (track) {
             if (track.finished || track.timeoutTriggered) return;
             track.timeoutTriggered = true;
@@ -932,6 +951,20 @@ public class MainActivity extends Activity {
         }
     }
 
+    private String uploadSizeDiagnostic(UploadProgressTrack track, String stage) {
+        if (track == null) return "Upload size diagnostic unavailable (" + stage + ").";
+        return "Upload size diagnostic (" + stage + ") for " + track.name
+            + ": sourceBytes=" + track.sourceBytes
+            + ", sourceTotalBytes=" + track.sourceTotalBytes
+            + ", TDLib.file.size=" + track.lastFileSize
+            + ", TDLib.file.expectedSize=" + track.lastExpectedSize
+            + ", local.downloadedPrefixSize=" + track.lastLocalDownloadedPrefixSize
+            + ", local.downloadedSize=" + track.lastLocalDownloadedSize
+            + ", remote.uploadedSize=" + track.lastRemoteUploadedSize
+            + ", remote.isUploadingActive=" + track.lastRemoteUploadingActive
+            + ", remote.isUploadingCompleted=" + track.lastRemoteUploadingCompleted + ".";
+    }
+
     private void handleUploadFileUpdate(TdApi.File file) {
         if (file == null) return;
         UploadProgressTrack track;
@@ -946,8 +979,20 @@ public class MainActivity extends Activity {
                 log("TDLib file update observed for " + track.name + " (file ID " + file.id + ").");
             }
         }
+        track.lastFileSize = file.size;
+        track.lastExpectedSize = file.expectedSize;
+        if (file.local != null) {
+            track.lastLocalDownloadedPrefixSize = file.local.downloadedPrefixSize;
+            track.lastLocalDownloadedSize = file.local.downloadedSize;
+        }
+        if (file.remote != null) {
+            track.lastRemoteUploadedSize = file.remote.uploadedSize;
+            track.lastRemoteUploadingActive = file.remote.isUploadingActive;
+            track.lastRemoteUploadingCompleted = file.remote.isUploadingCompleted;
+        }
         if (file.remote == null) return;
-        // TDLib's File.size is authoritative; extractor metadata can be approximate.
+        // Keep the existing progress calculation for this diagnostic build;
+        // compare its denominator against the exact completed source byte count.
         if (file.size > 0L) track.totalBytes = file.size;
         long total = Math.max(1L, track.totalBytes > 1L ? track.totalBytes : file.size);
         long sent = Math.max(0L, file.remote.uploadedSize);
