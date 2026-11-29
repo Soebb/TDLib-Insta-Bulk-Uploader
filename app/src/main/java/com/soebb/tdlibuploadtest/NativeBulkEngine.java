@@ -6,8 +6,6 @@ import android.database.sqlite.SQLiteDatabase;
 import android.database.sqlite.SQLiteStatement;
 import android.util.Log;
 
-import com.yausername.aria2c.Aria2c;
-import com.yausername.ffmpeg.FFmpeg;
 import com.yausername.youtubedl_android.YoutubeDL;
 import com.yausername.youtubedl_android.YoutubeDLException;
 import com.yausername.youtubedl_android.YoutubeDLRequest;
@@ -67,8 +65,6 @@ public final class NativeBulkEngine {
             throw new IOException("Cannot create download directory");
         // Do not create the SQLite directory/database until a non-empty batch is imported.
         YoutubeDL.getInstance().init(app);
-        FFmpeg.getInstance().init(app);
-        Aria2c.getInstance().init(app);
     }
 
     private SQLiteDatabase open(String path) {
@@ -343,10 +339,8 @@ public final class NativeBulkEngine {
         request.addOption("--no-warnings");request.addOption("--no-mtime");request.addOption("--continue");request.addOption("--newline");
         request.addOption("--retries","2");request.addOption("--fragment-retries","2");
         request.addOption("--socket-timeout","30");request.addOption("-N","4");request.addOption("--progress-delta","0.5");
-        request.addOption("--downloader","libaria2c.so");
         request.addOption("--downloader","dash,m3u8:native");
         request.addOption("-f","best[height=360]/best[height=480]/best[height=720]/best[height<=360]/best[height<=480]/best[height<=720]/best");
-        request.addOption("--merge-output-format","mp4");
         request.addOption("-o",new File(folder,"%(id)s.%(ext)s").getAbsolutePath());
         Map<String,Integer> progressSteps=new ConcurrentHashMap<>();
         Function3<Float,Long,String,Unit> callback=(progress,eta,line)->{
