@@ -28,7 +28,7 @@ import org.json.JSONObject;
 public class MainActivity extends Activity {
     private EditText apiId, apiHash, phone, emailAddressInput, code, password, channel, captionInput, linksInput;
     private Button submitEmailAddressButton, submitPasswordButton;
-    private TextView status, selected, codeInfoView, accountState, queueSummary;
+    private TextView status, codeInfoView, accountState, queueSummary;
     private Spinner databaseSpinner;
     private Button deleteDatabaseButton, deleteCompletedDatabasesButton, reviewUncertainButton;
     private final ArrayList<BatchItem> successfulDatabaseItems = new ArrayList<>();
@@ -51,6 +51,8 @@ public class MainActivity extends Activity {
     private static final long UPLOAD_STALL_TIMEOUT_MS = 120_000L;
     private final HashMap<Integer, UploadProgressTrack> uploadTracksById = new HashMap<>();
     private final HashMap<String, UploadProgressTrack> uploadTracksByPath = new HashMap<>();
+    private final HashMap<String, UploadProgressTrack> uploadTracksByOriginalUrl = new HashMap<>();
+    private TdLibGeneratedFileHandler generatedFileHandler;
     private final HashMap<Long, UploadProgressTrack> uploadTracksByMessageId = new HashMap<>();
     private final HashSet<Long> completedUploadMessageIds = new HashSet<>();
     private static final class UploadProgressTrack {
@@ -64,14 +66,13 @@ public class MainActivity extends Activity {
         boolean timeoutTriggered = false;
         boolean finished = false;
         UploadProgressTrack(File file) { name = file.getName(); totalBytes = Math.max(1L, file.length()); }
+        UploadProgressTrack(String name, long size) { this.name = name; totalBytes = Math.max(1L, size); }
     }
     private Client client;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private int resendSecondsRemaining = 0;
     private boolean hasNextCodeMethod = false;
     private Runnable resendCountdown;
-    private File chosenFile;
-    private String chosenFileMimeType = "";
     private final ExecutorService io = Executors.newSingleThreadExecutor();
     private int pendingApiId;
     private String pendingApiHash = "";
@@ -91,7 +92,6 @@ public class MainActivity extends Activity {
     private long bulkChatId = 0;
     private String bulkCurrentUrl = "";
     private String bulkCurrentCaption = "";
-    private JSONArray bulkCurrentFiles;
     private JSONArray bulkCurrentMedia;
     private JSONArray bulkChunkPlan;
     private int bulkChunkIndex = 0;
@@ -199,8 +199,6 @@ public class MainActivity extends Activity {
             @Override public void onNothingSelected(AdapterView<?> parent) {}
         });
         button(root,"Import links.txt file",v -> chooseLinksFile());
-        button(root,"Upload a local file",v -> chooseFile());
-        selected = new TextView(this); selected.setText("No file selected"); root.addView(selected);
         uploadButton = button(root,"Start uploading",v -> startBulkUpload());
         stopButton = button(root,"Stop",v -> requestBulkStop());
         stopButton.setEnabled(false);
@@ -657,6 +655,18 @@ public class MainActivity extends Activity {
             } else {
                 setAccountState(s.getClass().getSimpleName());
             }
+        } else if(object instanceof TdApi.UpdateFileGenerationStart) {
+            if (generatedFileHandler == null) generatedFileHandler = new TdLibGeneratedFileHandler(client, new TdLibGeneratedFileHandler.Listener() {
+                @Override public void onStarted(String url, String destinationPath) { trackGeneratedFile(url, destinationPath); }
+                @Override public void onProgress(String url, long downloaded, long total) {
+                    if (total > 0) log("Direct stream [" + mediaDisplayName(url) + "]: " + Math.min(100L, downloaded * 100L / total) + "%");
+                }
+                @Override public void onFinished(String url, long bytes) { log("Direct stream completed: " + mediaDisplayName(url) + " (" + formatBytes(bytes) + ")."); }
+                @Override public void onError(String url, String error) { log("Direct stream failed for " + mediaDisplayName(url) + ": " + error); }
+            });
+            generatedFileHandler.handleStart((TdApi.UpdateFileGenerationStart)object);
+        } else if(object instanceof TdApi.UpdateFileGenerationStop) {
+            if (generatedFileHandler != null) generatedFileHandler.handleStop((TdApi.UpdateFileGenerationStop)object);
         } else if(object instanceof TdApi.UpdateFile) {
             handleUploadFileUpdate(((TdApi.UpdateFile)object).file);
         } else if(object instanceof TdApi.UpdateMessageSendSucceeded) {
@@ -706,11 +716,38 @@ public class MainActivity extends Activity {
     private void trackUploadFile(File file) {
         if (file == null) return;
         UploadProgressTrack track = new UploadProgressTrack(file);
-        try {
-            synchronized (uploadTracksByPath) { uploadTracksByPath.put(file.getCanonicalPath(), track); }
-        } catch (IOException ignored) {
-            synchronized (uploadTracksByPath) { uploadTracksByPath.put(file.getAbsolutePath(), track); }
-        }
+        try { synchronized (uploadTracksByPath) { uploadTracksByPath.put(file.getCanonicalPath(), track); } }
+        catch (IOException ignored) { synchronized (uploadTracksByPath) { uploadTracksByPath.put(file.getAbsolutePath(), track); } }
+    }
+
+    private String mediaDisplayName(String url) {
+        try { String path = android.net.Uri.parse(url).getLastPathSegment(); return path == null ? "media" : path; }
+        catch (Throwable ignored) { return "media"; }
+    }
+
+    private void trackGeneratedFile(String url, String destinationPath) {
+        if (url == null || destinationPath == null) return;
+        long size = 1L;
+        try { for (int i=0; bulkCurrentMedia!=null && i<bulkCurrentMedia.length(); i++) {
+            JSONObject item=bulkCurrentMedia.optJSONObject(i);
+            if (item!=null && url.equals(item.optString("url"))) { size=item.optLong("filesize",1L); break; }
+        }} catch (Throwable ignored) {}
+        UploadProgressTrack track=new UploadProgressTrack(mediaDisplayName(url),size);
+        synchronized (uploadTracksByOriginalUrl) { uploadTracksByOriginalUrl.put(url,track); }
+        synchronized (uploadTracksByPath) { uploadTracksByPath.put(destinationPath,track); }
+    }
+
+    private void trackMessageUpload(TdApi.Message message, String originalUrl) {
+        if (message==null || originalUrl==null) return;
+        int fileId=uploadFileIdForMessage(message); if(fileId==0)return;
+        UploadProgressTrack track;
+        synchronized(uploadTracksByOriginalUrl){track=uploadTracksByOriginalUrl.get(originalUrl);}
+        if(track==null)return;
+        track.messageId=message.id; track.chatId=message.chatId;
+        synchronized(uploadTracksById){uploadTracksById.put(fileId,track);}
+        synchronized(uploadTracksByMessageId){uploadTracksByMessageId.put(message.id,track);}
+        boolean completed; synchronized(completedUploadMessageIds){completed=completedUploadMessageIds.remove(message.id);}
+        if(completed)finishUploadTrack(track); else armUploadStallTimeout(track);
     }
 
     private void armUploadStallTimeout(UploadProgressTrack track) {
@@ -742,6 +779,7 @@ public class MainActivity extends Activity {
         }
         synchronized (uploadTracksById) { uploadTracksById.values().remove(track); }
         synchronized (uploadTracksByPath) { uploadTracksByPath.values().remove(track); }
+        synchronized (uploadTracksByOriginalUrl) { uploadTracksByOriginalUrl.values().remove(track); }
         synchronized (uploadTracksByMessageId) { uploadTracksByMessageId.values().remove(track); }
     }
 
@@ -755,6 +793,7 @@ public class MainActivity extends Activity {
         for (UploadProgressTrack track : tracks) removeUploadTrack(track);
         synchronized (uploadTracksById) { uploadTracksById.clear(); }
         synchronized (uploadTracksByPath) { uploadTracksByPath.clear(); }
+        synchronized (uploadTracksByOriginalUrl) { uploadTracksByOriginalUrl.clear(); }
         synchronized (uploadTracksByMessageId) { uploadTracksByMessageId.clear(); }
         synchronized (completedUploadMessageIds) { completedUploadMessageIds.clear(); }
     }
@@ -1116,180 +1155,22 @@ public class MainActivity extends Activity {
             client.send(new TdApi.CheckAuthenticationCode(c),this::onResult);
         }
     }
-    private void chooseFile() {
-        Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT); i.setType("*/*"); i.addCategory(Intent.CATEGORY_OPENABLE);
-        startActivityForResult(i,1001);
-    }
     @Override protected void onActivityResult(int requestCode,int resultCode,Intent data) {
         super.onActivityResult(requestCode,resultCode,data);
         if(requestCode==1002 && resultCode==RESULT_OK && data!=null) {
-            Uri uri = data.getData();
-            io.execute(() -> {
-                try (InputStream in = getContentResolver().openInputStream(uri);
-                     ByteArrayOutputStream out = new ByteArrayOutputStream()) {
-                    byte[] buffer = new byte[8192]; int read;
-                    while ((read = in.read(buffer)) != -1) out.write(buffer, 0, read);
-                    String text = out.toString("UTF-8");
-                    String name = "TXT import " + new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.US).format(new java.util.Date());
-                    log("Received links TXT file (" + text.split("\\r?\\n").length + " lines). Creating a separate database.");
-                    createBatchFromInput(text, name, false);
-                } catch (Exception error) { log("Could not read links file: " + error.getMessage()); }
-            });
-        } else if(requestCode==1001 && resultCode==RESULT_OK && data!=null) {
             Uri uri=data.getData();
-            io.execute(()->{
-                try {
-                    String name="upload_"+System.currentTimeMillis();
-                    try(Cursor c=getContentResolver().query(uri,null,null,null,null)) {
-                        if(c!=null && c.moveToFirst()) { int ix=c.getColumnIndex(OpenableColumns.DISPLAY_NAME); if(ix>=0) name=c.getString(ix); }
-                    }
-                    File out=new File(getCacheDir(),name);
-                    try(InputStream in=getContentResolver().openInputStream(uri); OutputStream os=new FileOutputStream(out)) {
-                        byte[] b=new byte[64*1024]; int n; while((n=in.read(b))>0) os.write(b,0,n);
-                    }
-                    chosenFile=out;
-                    chosenFileMimeType = getContentResolver().getType(uri);
-                    runOnUiThread(()->{
-                        selected.setText(out.getName()+" ("+formatBytes(out.length())+")");
-                        log("Local file selected. Starting upload automatically.");
-                        upload();
-                    });
-                } catch(Exception e) { log("File copy failed: "+e); }
+            io.execute(() -> {
+                try (InputStream in=getContentResolver().openInputStream(uri); ByteArrayOutputStream out=new ByteArrayOutputStream()) {
+                    byte[] buffer=new byte[8192]; int read;
+                    while((read=in.read(buffer))!=-1) out.write(buffer,0,read);
+                    String text=out.toString("UTF-8");
+                    String name="TXT import "+new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm",java.util.Locale.US).format(new java.util.Date());
+                    log("Received links TXT file ("+text.split("\\r?\\n").length+" lines). Creating a separate database.");
+                    createBatchFromInput(text,name,false);
+                } catch(Exception error){log("Could not read links file: "+error.getMessage());}
             });
         }
     }
-    private void upload() {
-        log("Upload button pressed.");
-        if(client == null) { log("UPLOAD BLOCKED: TDLib client is not initialized."); return; }
-        if(!isSignedIn) { log("UPLOAD BLOCKED: account is not signed in yet."); return; }
-        if(chosenFile == null || !chosenFile.exists()) { log("UPLOAD BLOCKED: choose a file first."); return; }
-        if(uploadInProgress) { log("An upload is already in progress."); return; }
-        String username = channel.getText().toString().trim().replace("@", "");
-        if(username.isEmpty()) { log("UPLOAD BLOCKED: enter a public channel username."); return; }
-
-        uploadInProgress = true;
-        startUploadForegroundService();
-        uploadFileId = 0;
-        lastLoggedProgressStep = -1;
-        uploadTotalBytes = chosenFile.length();
-        runOnUiThread(() -> {
-            uploadButton.setEnabled(false);
-            uploadProgress.setVisibility(View.VISIBLE);
-            uploadProgress.setIndeterminate(true);
-            uploadProgress.setProgress(0);
-            uploadProgressText.setText("Preparing upload...");
-        });
-        trackUploadFile(chosenFile);
-        log("Starting upload workflow. File: " + chosenFile.getName() + ", size: " + formatBytes(uploadTotalBytes));
-        log("Resolving public channel @" + username + "...");
-        client.send(new TdApi.SearchPublicChat(username), result -> {
-            if(result instanceof TdApi.Error) {
-                TdApi.Error error = (TdApi.Error)result;
-                uploadInProgress = false;
-                stopUploadForegroundService();
-                runOnUiThread(() -> {
-                    uploadButton.setEnabled(true);
-                    uploadProgress.setIndeterminate(false);
-                    uploadProgressText.setText("Channel lookup failed.");
-                });
-                log("CHANNEL LOOKUP FAILED. Error " + error.code + ": " + error.message);
-                return;
-            }
-            if(!(result instanceof TdApi.Chat)) {
-                uploadInProgress = false;
-                stopUploadForegroundService();
-                runOnUiThread(() -> uploadButton.setEnabled(true));
-                log("CHANNEL LOOKUP FAILED: unexpected TDLib response " + result.getClass().getSimpleName());
-                return;
-            }
-            TdApi.Chat chat = (TdApi.Chat)result;
-            log("Channel resolved: " + chat.title + " (ID " + chat.id + ").");
-            log("Preparing Telegram media message...");
-            TdApi.InputMessageContent content;
-            if (isVideoFile(chosenFile.getName(), chosenFileMimeType)) {
-                int duration = 0, width = 0, height = 0;
-                android.media.MediaMetadataRetriever metadata = new android.media.MediaMetadataRetriever();
-                try {
-                    metadata.setDataSource(chosenFile.getAbsolutePath());
-                    String d = metadata.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION);
-                    String w = metadata.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH);
-                    String h = metadata.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT);
-                    if (d != null) duration = Math.max(0, (int)(Long.parseLong(d) / 1000L));
-                    if (w != null) width = Math.max(0, Integer.parseInt(w));
-                    if (h != null) height = Math.max(0, Integer.parseInt(h));
-                } catch (Exception metadataError) {
-                    log("Video metadata unavailable; Telegram will inspect the file.");
-                } finally {
-                    try { metadata.release(); } catch (Exception ignored) {}
-                }
-                TdApi.InputVideo inputVideo = new TdApi.InputVideo();
-                inputVideo.video = new TdApi.InputFileLocal(chosenFile.getAbsolutePath());
-                inputVideo.thumbnail = null;
-                inputVideo.cover = null;
-                inputVideo.startTimestamp = 0;
-                inputVideo.addedStickerFileIds = new int[0];
-                inputVideo.duration = duration;
-                inputVideo.width = width;
-                inputVideo.height = height;
-                inputVideo.supportsStreaming = true;
-
-                TdApi.InputMessageVideo videoMessage = new TdApi.InputMessageVideo();
-                videoMessage.video = inputVideo;
-                String captionText = captionInput.getText().toString().trim();
-                videoMessage.caption = captionText.isEmpty() ? null : new TdApi.FormattedText(captionText, new TdApi.TextEntity[0]);
-                content = videoMessage;
-                log("Sending as Telegram video (" + duration + "s, " + width + "x" + height + "). Caption: " + (captionText.isEmpty() ? "none" : "custom text"));
-            } else if (isImageFile(chosenFile.getName(), chosenFileMimeType)) {
-                TdApi.InputPhoto inputPhoto = new TdApi.InputPhoto(
-                    new TdApi.InputFileLocal(chosenFile.getAbsolutePath()), null, null, new int[0], 0, 0);
-                TdApi.InputMessagePhoto photoMessage = new TdApi.InputMessagePhoto();
-                photoMessage.photo = inputPhoto;
-                String captionText = captionInput.getText().toString().trim();
-                photoMessage.caption = captionText.isEmpty() ? null : new TdApi.FormattedText(captionText, new TdApi.TextEntity[0]);
-                content = photoMessage;
-                log("Sending selected image as Telegram photo. Caption: " + (captionText.isEmpty() ? "none" : "custom text"));
-            } else {
-                TdApi.InputDocument document = new TdApi.InputDocument(
-                    new TdApi.InputFileLocal(chosenFile.getAbsolutePath()), null, false);
-                content = new TdApi.InputMessageDocument(document, null);
-                log("Selected file is neither a recognized video nor image; sending as document.");
-            }
-            client.send(new TdApi.SendMessage(chat.id, null, null, null, null, content), response -> {
-                if(response instanceof TdApi.Error) {
-                    TdApi.Error error = (TdApi.Error)response;
-                    uploadInProgress = false;
-                    stopUploadForegroundService();
-                    runOnUiThread(() -> {
-                        uploadButton.setEnabled(true);
-                        uploadProgress.setIndeterminate(false);
-                        uploadProgressText.setText("Send request failed.");
-                    });
-                    clearUploadTracking();
-                    log("SEND MESSAGE FAILED. Error " + error.code + ": " + error.message);
-                    return;
-                }
-                if(response instanceof TdApi.Message) {
-                    TdApi.Message message = (TdApi.Message)response;
-                    trackMessageUpload(message, chosenFile);
-                    if(message.content instanceof TdApi.MessageVideo) {
-                        uploadFileId = ((TdApi.MessageVideo)message.content).video.video.id;
-                        log("Telegram accepted the video. Tracking upload file ID " + uploadFileId + ".");
-                    } else if(message.content instanceof TdApi.MessagePhoto) {
-                        uploadFileId = uploadFileIdForMessage(message);
-                        log("Telegram accepted the photo. Tracking upload file ID " + uploadFileId + ".");
-                    } else if(message.content instanceof TdApi.MessageDocument) {
-                        uploadFileId = ((TdApi.MessageDocument)message.content).document.document.id;
-                        log("Telegram accepted the document. Tracking upload file ID " + uploadFileId + ".");
-                    } else {
-                        log("Telegram accepted the send request; response content: " + message.content.getClass().getSimpleName());
-                    }
-                } else {
-                    log("Send request response: " + response.getClass().getSimpleName());
-                }
-            });
-        });
-    }
-
 
     private void startBulkUpload() {
         if (bulkUploadRunning || uploadInProgress) { log("An upload is already in progress."); return; }
@@ -1323,7 +1204,7 @@ public class MainActivity extends Activity {
         bulkDatabasePath = databasePath; bulkCaptionOverride = captionInput.getText().toString().trim();
         bulkUploadRunning = true; bulkStopRequested = false; bulkFailureHandling=false; bulkUploadAmbiguous=false;
         bulkPostLoadInProgress=false; bulkDownloadInProgress=false; bulkChunkInFlight=false;
-        bulkCurrentUrl=""; bulkCurrentFiles=null; bulkCurrentMedia=null; bulkChunkPlan=null; bulkChunkIndex=0;
+        bulkCurrentUrl=""; bulkCurrentMedia=null; bulkChunkPlan=null; bulkChunkIndex=0;
         startUploadForegroundService();
         runOnUiThread(() -> {
             uploadButton.setEnabled(false); stopButton.setEnabled(true); stopButton.setText("Stop");
@@ -1372,21 +1253,22 @@ public class MainActivity extends Activity {
                 log("Processing Instagram post: " + url);
                 bulkDownloadInProgress = true;
                 bulkPostLoadInProgress = false;
-                JSONObject data = new JSONObject(bulkEngine.downloadPost(url, (fileName, percent) ->
-                    log("Download [" + fileName + "]: " + percent + "%")));
+                JSONObject data = new JSONObject(bulkEngine.inspectPost(url));
                 bulkDownloadInProgress = false;
                 if (bulkStopRequested) { stopCurrentPostAndFinish(); return; }
-                bulkCurrentFiles = data.getJSONArray("files");
                 bulkCurrentMedia = data.getJSONArray("media");
-                if (bulkCurrentFiles.length() == 0 || bulkCurrentFiles.length() != bulkCurrentMedia.length())
-                    throw new IllegalStateException("Downloaded file list does not match extracted media metadata.");
+                if (bulkCurrentMedia.length()==0) throw new IllegalStateException("No direct media URLs were extracted.");
+                for(int i=0;i<bulkCurrentMedia.length();i++) {
+                    String mediaUrl=bulkCurrentMedia.getJSONObject(i).optString("url","");
+                    if(!mediaUrl.startsWith("http://")&&!mediaUrl.startsWith("https://")) throw new IllegalStateException("Invalid direct media URL for item "+(i+1));
+                }
                 String postDescription = bulkCaptionOverride.isEmpty()
                     ? data.optString("caption", "").trim()
                     : bulkCaptionOverride;
                 bulkCurrentCaption = buildInstagramCaption(url, postDescription);
                 bulkChunkPlan = new JSONArray(bulkEngine.planChunks(bulkCurrentMedia.toString(), bulkEngine.sentChunks(bulkDatabasePath, url)));
                 bulkChunkIndex = 0;
-                log("Downloaded " + bulkCurrentFiles.length() + " media item(s). Caption: " +
+                log("Extracted " + bulkCurrentMedia.length() + " direct media URL(s); media will stream into TDLib without a separate app download. Caption: " +
                     (bulkCurrentCaption.isEmpty() ? "none" : "extracted/custom") + ".");
                 sendNextBulkChunk();
             } catch (Throwable error) {
@@ -1412,7 +1294,6 @@ public class MainActivity extends Activity {
                         try {
                             if (!bulkUploadRunning) return;
                             bulkEngine.markDone(bulkDatabasePath, completedUrl);
-                            bulkEngine.cleanup(completedUrl);
                             refreshBatchListOnIo(bulkDatabasePath);
                             log("Post status changed to done: " + completedUrl);
                             loadNextBulkPost();
@@ -1429,15 +1310,12 @@ public class MainActivity extends Activity {
             JSONArray items = chunk.getJSONArray("media");
             TdApi.InputMessageContent[] contents = new TdApi.InputMessageContent[items.length()];
             long totalBytes = 0;
-            for (int i = 0; i < items.length(); i++) {
-                int fileIndex = chunkNumber * 10 + i;
-                if (fileIndex >= bulkCurrentFiles.length()) throw new IllegalStateException("Chunk references a missing downloaded file.");
-                File mediaFile = new File(bulkCurrentFiles.optString(fileIndex));
-                if (!mediaFile.isFile()) throw new FileNotFoundException(mediaFile.getAbsolutePath());
-                totalBytes += mediaFile.length();
-                trackUploadFile(mediaFile);
-                String caption = (chunkNumber == 0 && i == 0) ? bulkCurrentCaption : "";
-                contents[i] = buildBulkContent(mediaFile, items.getJSONObject(i), caption);
+            for(int i=0;i<items.length();i++) {
+                JSONObject meta=items.getJSONObject(i); String mediaUrl=meta.optString("url","");
+                if(mediaUrl.isEmpty())throw new IllegalStateException("Missing direct media URL.");
+                totalBytes+=Math.max(0L,meta.optLong("filesize",0L));
+                String caption=(chunkNumber==0&&i==0)?bulkCurrentCaption:"";
+                contents[i]=buildBulkContent(meta,caption);
             }
             uploadTotalBytes = Math.max(1L, totalBytes);
             uploadFileId = 0;
@@ -1467,14 +1345,13 @@ public class MainActivity extends Activity {
                     if (response instanceof TdApi.Message) {
                         TdApi.Message sent = (TdApi.Message) response;
                         long id = sent.id;
-                        trackMessageUpload(sent, new File(bulkCurrentFiles.optString(chunkNumber * 10)));
+                        trackMessageUpload(sent, items.getJSONObject(0).optString("url"));
                         if (!bulkSucceededBeforeResponse.remove(id)) bulkAwaitingMessageIds.add(id);
                     } else if (response instanceof TdApi.Messages) {
                         TdApi.Message[] sentMessages = ((TdApi.Messages) response).messages;
                         for (int messageIndex = 0; messageIndex < sentMessages.length; messageIndex++) {
                             TdApi.Message sent = sentMessages[messageIndex];
-                            int fileIndex = chunkNumber * 10 + messageIndex;
-                            if (fileIndex < bulkCurrentFiles.length()) trackMessageUpload(sent, new File(bulkCurrentFiles.optString(fileIndex)));
+                            if(messageIndex<items.length()) trackMessageUpload(sent,items.getJSONObject(messageIndex).optString("url"));
                             if (!bulkSucceededBeforeResponse.remove(sent.id)) bulkAwaitingMessageIds.add(sent.id);
                         }
                     } else {
@@ -1520,14 +1397,14 @@ public class MainActivity extends Activity {
         return text.isEmpty() ? link : link + "\n" + text;
     }
 
-    private TdApi.InputMessageContent buildBulkContent(File file, JSONObject meta, String captionText) throws Exception {
-        TdApi.FormattedText caption = captionText == null || captionText.isEmpty()
-            ? null : new TdApi.FormattedText(captionText, new TdApi.TextEntity[0]);
-        int width = meta.optInt("width", 0);
-        int height = meta.optInt("height", 0);
-        if (meta.optBoolean("is_video", false) || isVideoFile(file.getName(), null)) {
-            TdApi.InputVideo video = new TdApi.InputVideo();
-            video.video = new TdApi.InputFileLocal(file.getAbsolutePath());
+    private TdApi.InputMessageContent buildBulkContent(JSONObject meta, String captionText) throws Exception {
+        TdApi.FormattedText caption=captionText==null||captionText.isEmpty()?null:new TdApi.FormattedText(captionText,new TdApi.TextEntity[0]);
+        int width=meta.optInt("width",0), height=meta.optInt("height",0);
+        String mediaUrl=meta.optString("url",""); long expectedSize=Math.max(0L,meta.optLong("filesize",0L));
+        TdApi.InputFileGenerated generatedFile=new TdApi.InputFileGenerated(mediaUrl,TdLibGeneratedFileHandler.CONVERSION,expectedSize);
+        if(meta.optBoolean("is_video",false)) {
+            TdApi.InputVideo video=new TdApi.InputVideo();
+            video.video=generatedFile;
             video.thumbnail = null;
             video.cover = null;
             video.startTimestamp = 0;
@@ -1546,7 +1423,7 @@ public class MainActivity extends Activity {
         // merely because its extension is unfamiliar (for example AVIF).
         TdApi.InputMessagePhoto message = new TdApi.InputMessagePhoto();
         message.photo = new TdApi.InputPhoto(
-            new TdApi.InputFileLocal(file.getAbsolutePath()),
+            generatedFile,
             null,
             null,
             new int[0],
@@ -1681,16 +1558,6 @@ public class MainActivity extends Activity {
             || lower.endsWith(".flv") || lower.endsWith(".wmv");
     }
 
-    private boolean isImageFile(String name, String mimeType) {
-        if (mimeType != null && mimeType.toLowerCase(java.util.Locale.US).startsWith("image/")) return true;
-        String lower = name == null ? "" : name.toLowerCase(java.util.Locale.US);
-        return lower.endsWith(".jpg") || lower.endsWith(".jpeg") || lower.endsWith(".jpe")
-            || lower.endsWith(".jfif") || lower.endsWith(".png") || lower.endsWith(".webp")
-            || lower.endsWith(".heic") || lower.endsWith(".heif") || lower.endsWith(".avif")
-            || lower.endsWith(".gif") || lower.endsWith(".bmp") || lower.endsWith(".tif")
-            || lower.endsWith(".tiff");
-    }
-
     private String formatBytes(long bytes) {
         if(bytes < 1024) return bytes + " B";
         if(bytes < 1024L * 1024L) return String.format(java.util.Locale.US, "%.1f KB", bytes / 1024.0);
@@ -1705,6 +1572,7 @@ public class MainActivity extends Activity {
 
     @Override protected void onDestroy() {
         if (resendCountdown != null) mainHandler.removeCallbacks(resendCountdown);
+        if (generatedFileHandler != null) generatedFileHandler.close();
         saveForm();
         super.onDestroy();
         if (bulkRetryRunnable != null) mainHandler.removeCallbacks(bulkRetryRunnable);
