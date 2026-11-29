@@ -28,6 +28,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -338,7 +339,7 @@ public final class NativeBulkEngine {
         List<JSONObject> entries=flatten(info);
         if(entries.isEmpty())throw new IOException("No Instagram media found");
         YoutubeDLRequest request=new YoutubeDLRequest(url);
-        request.addOption("--no-warnings");request.addOption("--no-mtime");
+        request.addOption("--no-warnings");request.addOption("--no-mtime");request.addOption("--newline");
         request.addOption("--retries","2");request.addOption("--fragment-retries","2");
         request.addOption("--socket-timeout","30");
         request.addOption("--downloader","libaria2c.so");
