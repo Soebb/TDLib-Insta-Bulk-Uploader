@@ -71,7 +71,8 @@ public final class NativeBulkEngine {
     }
 
     private SQLiteDatabase open(String path) {
-        SQLiteDatabase db = SQLiteDatabase.openDatabase(path, null, SQLiteDatabase.OPEN_READWRITE);
+        SQLiteDatabase db = SQLiteDatabase.openOrCreateDatabase(path, null);
+        db.enableWriteAheadLogging();
         db.execSQL("PRAGMA foreign_keys=ON");
         db.execSQL("CREATE TABLE IF NOT EXISTS batch_info (id INTEGER PRIMARY KEY CHECK(id=1), name TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)");
         db.execSQL("CREATE TABLE IF NOT EXISTS posts (url TEXT PRIMARY KEY, status TEXT NOT NULL DEFAULT 'pending', attempts INTEGER NOT NULL DEFAULT 0, last_error TEXT, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)");
@@ -123,7 +124,7 @@ public final class NativeBulkEngine {
         return result.toString();
     }
 
-    private JSONObject counts(String path) throws Exception {
+    private JSONObject getCounts(String path) throws Exception {
         JSONObject out = new JSONObject();
         SQLiteDatabase db = open(path);
         try {
@@ -154,7 +155,7 @@ public final class NativeBulkEngine {
         ordered.sort((a,b) -> Long.compare(b.lastModified(), a.lastModified()));
         for (File file : ordered) {
             try {
-                JSONObject item = counts(file.getAbsolutePath());
+                JSONObject item = getCounts(file.getAbsolutePath());
                 item.put("path", file.getAbsolutePath()); item.put("filename", file.getName());
                 array.put(item);
             } catch (Exception e) { Log.w(TAG, "Skipping unreadable batch " + file, e); }
@@ -164,9 +165,9 @@ public final class NativeBulkEngine {
 
     public boolean deleteBatch(String path) throws Exception {
         File file = new File(path);
-        if (!file.isFile() || !counts(path).optBoolean("processed")) return false;
-        boolean ok = file.delete();
+        if (!file.isFile() || !getCounts(path).optBoolean("processed")) return false;
         new File(path + "-wal").delete(); new File(path + "-shm").delete();
+        boolean ok = file.delete();
         return ok;
     }
 
@@ -178,7 +179,7 @@ public final class NativeBulkEngine {
         } finally { db.close(); }
     }
 
-    public String counts(String path) throws Exception { return counts(path).toString(); }
+    public String counts(String path) throws Exception { return getCounts(path).toString(); }
 
     public String nextPending(String path) {
         SQLiteDatabase db = open(path);
@@ -324,7 +325,7 @@ public final class NativeBulkEngine {
 
     private JSONObject extractInfo(String url) throws Exception {
         YoutubeDLRequest request=new YoutubeDLRequest(url);
-        request.addOption("-J");request.addOption("--no-warnings");request.addOption("--no-playlist");
+        request.addOption("-J");request.addOption("--no-warnings");
         request.addOption("--socket-timeout","30");request.addOption("--retries","2");
         YoutubeDLResponse response=YoutubeDL.getInstance().execute(request, "probe-"+UUID.randomUUID().toString());
         return new JSONObject(response.getOut());
@@ -338,7 +339,6 @@ public final class NativeBulkEngine {
         if(entries.isEmpty())throw new IOException("No Instagram media found");
         YoutubeDLRequest request=new YoutubeDLRequest(url);
         request.addOption("--no-warnings");request.addOption("--no-mtime");
-        request.addOption("--no-playlist");
         request.addOption("--retries","2");request.addOption("--fragment-retries","2");
         request.addOption("--socket-timeout","30");
         request.addOption("--downloader","libaria2c.so");
