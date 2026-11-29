@@ -60,6 +60,12 @@ public class MainActivity extends Activity {
         final long totalBytes;
         int lastLoggedStep = 0;
         long lastUploadedBytes = 0L;
+        final long startedAtNanos = System.nanoTime();
+        volatile long streamCompletedAtNanos = 0L;
+        volatile long generationFinishAckAtNanos = 0L;
+        volatile long uploadStartedAtNanos = 0L;
+        boolean firstFileUpdateLogged = false;
+        boolean uploadStartLogged = false;
         long messageId = 0L;
         long chatId = 0L;
         Runnable timeoutRunnable;
@@ -657,11 +663,29 @@ public class MainActivity extends Activity {
             }
         } else if(object instanceof TdApi.UpdateFileGenerationStart) {
             if (generatedFileHandler == null) generatedFileHandler = new TdLibGeneratedFileHandler(client, new TdLibGeneratedFileHandler.Listener() {
-                @Override public void onStarted(String url, String destinationPath) { trackGeneratedFile(url, destinationPath); }
+                @Override public void onStarted(String url, String destinationPath) {
+                    trackGeneratedFile(url, destinationPath);
+                    log("TDLib requested direct media generation: " + mediaDisplayName(url));
+                }
                 @Override public void onProgress(String url, long downloaded, long total) {
                     if (total > 0) log("Direct stream [" + mediaDisplayName(url) + "]: " + Math.min(100L, downloaded * 100L / total) + "%");
                 }
-                @Override public void onFinished(String url, long bytes) { log("Direct stream completed: " + mediaDisplayName(url) + " (" + formatBytes(bytes) + ")."); }
+                @Override public void onStreamCompleted(String url, long bytes, long streamElapsedMs) {
+                    UploadProgressTrack track;
+                    synchronized (uploadTracksByOriginalUrl) { track = uploadTracksByOriginalUrl.get(url); }
+                    if (track != null) track.streamCompletedAtNanos = System.nanoTime();
+                    log("Direct stream completed: " + mediaDisplayName(url) + " (" + formatBytes(bytes) + ") in " + (streamElapsedMs / 1000.0) + " s. Sending FinishFileGeneration to TDLib; waiting for acknowledgement.");
+                }
+                @Override public void onGenerationFinishResult(String url, long elapsedMs, boolean success, String error) {
+                    UploadProgressTrack track;
+                    synchronized (uploadTracksByOriginalUrl) { track = uploadTracksByOriginalUrl.get(url); }
+                    if (success) {
+                        if (track != null) track.generationFinishAckAtNanos = System.nanoTime();
+                        log("TDLib acknowledged FinishFileGeneration for " + mediaDisplayName(url) + " after " + elapsedMs + " ms.");
+                    } else {
+                        log("TDLib FinishFileGeneration failed for " + mediaDisplayName(url) + " after " + elapsedMs + " ms: " + error);
+                    }
+                }
                 @Override public void onError(String url, String error) { log("Direct stream failed for " + mediaDisplayName(url) + ": " + error); }
             });
             generatedFileHandler.handleStart((TdApi.UpdateFileGenerationStart)object);
@@ -744,6 +768,9 @@ public class MainActivity extends Activity {
         synchronized(uploadTracksByOriginalUrl){track=uploadTracksByOriginalUrl.get(originalUrl);}
         if(track==null)return;
         track.messageId=message.id; track.chatId=message.chatId;
+        long now=System.nanoTime();
+        long queuedDelayMs=(now-(track.generationFinishAckAtNanos>0?track.generationFinishAckAtNanos:(track.streamCompletedAtNanos>0?track.streamCompletedAtNanos:track.startedAtNanos)))/1_000_000L;
+        log("TDLib send response mapped to " + track.name + " (file ID " + fileId + "); " + queuedDelayMs + " ms after the previous generation stage.");
         synchronized(uploadTracksById){uploadTracksById.put(fileId,track);}
         synchronized(uploadTracksByMessageId){uploadTracksByMessageId.put(message.id,track);}
         boolean completed; synchronized(completedUploadMessageIds){completed=completedUploadMessageIds.remove(message.id);}
@@ -880,15 +907,38 @@ public class MainActivity extends Activity {
     }
 
     private void handleUploadFileUpdate(TdApi.File file) {
-        if (file == null || file.remote == null) return;
+        if (file == null) return;
         UploadProgressTrack track;
         synchronized (uploadTracksById) { track = uploadTracksById.get(file.id); }
         if (track == null && file.local != null && file.local.path != null) {
             synchronized (uploadTracksByPath) { track = uploadTracksByPath.get(file.local.path); }
         }
         if (track == null) return;
+        synchronized (track) {
+            if (!track.firstFileUpdateLogged) {
+                track.firstFileUpdateLogged = true;
+                log("TDLib file update observed for " + track.name + " (file ID " + file.id + ").");
+            }
+        }
+        if (file.remote == null) return;
         long total = track.totalBytes > 1 ? track.totalBytes : Math.max(1L, file.size);
         long sent = Math.max(0L, file.remote.uploadedSize);
+        if (file.remote.isUploadingActive || sent > 0L) {
+            boolean logStart=false;
+            synchronized (track) {
+                if (!track.uploadStartLogged) {
+                    track.uploadStartLogged = true;
+                    track.uploadStartedAtNanos = System.nanoTime();
+                    logStart=true;
+                }
+            }
+            if (logStart) {
+                long reference=track.generationFinishAckAtNanos>0?track.generationFinishAckAtNanos:(track.streamCompletedAtNanos>0?track.streamCompletedAtNanos:track.startedAtNanos);
+                long delayMs=(track.uploadStartedAtNanos-reference)/1_000_000L;
+                String referenceName=track.generationFinishAckAtNanos>0?"FinishFileGeneration acknowledgement":(track.streamCompletedAtNanos>0?"stream completion":"generation start");
+                log("TELEGRAM UPLOAD STARTED for " + track.name + " (" + delayMs + " ms after " + referenceName + ").");
+            }
+        }
         boolean madeProgress;
         synchronized (track) {
             if (track.finished || track.timeoutTriggered) return;
@@ -916,8 +966,13 @@ public class MainActivity extends Activity {
         if (messageId == 0L) return;
         UploadProgressTrack track;
         synchronized (uploadTracksByMessageId) { track = uploadTracksByMessageId.remove(messageId); }
-        if (track != null) finishUploadTrack(track);
-        else synchronized (completedUploadMessageIds) { completedUploadMessageIds.add(messageId); }
+        if (track != null) {
+            long now=System.nanoTime();
+            long totalMs=(now-track.startedAtNanos)/1_000_000L;
+            long telegramMs=track.uploadStartedAtNanos>0?(now-track.uploadStartedAtNanos)/1_000_000L:-1L;
+            log("Timing summary [" + track.name + "]: generation-to-success " + totalMs + " ms; Telegram upload phase " + (telegramMs>=0?telegramMs+" ms":"start not observed") + ".");
+            finishUploadTrack(track);
+        } else synchronized (completedUploadMessageIds) { completedUploadMessageIds.add(messageId); }
     }
 
     private void finishUploadTrack(UploadProgressTrack track) {
@@ -1335,7 +1390,10 @@ public class MainActivity extends Activity {
                 ? new TdApi.SendMessage(bulkChatId, null, null, null, null, contents[0])
                 : new TdApi.SendMessageAlbum(bulkChatId, null, null, null, contents);
             bulkChunkInFlight = true;
+            final long sendRequestStartedAtNanos = System.nanoTime();
             client.send(request, response -> {
+                long responseElapsedMs=(System.nanoTime()-sendRequestStartedAtNanos)/1_000_000L;
+                log("TDLib " + request.getClass().getSimpleName() + " response received after " + responseElapsedMs + " ms (" + (response==null?"null":response.getClass().getSimpleName()) + ").");
                 if (response instanceof TdApi.Error) {
                     bulkChunkInFlight = false;
                     failCurrentBulkPost("TDLib rejected media batch: " + ((TdApi.Error) response).message);
