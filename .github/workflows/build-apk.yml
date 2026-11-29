@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
   push:
     branches:
-      - java-native-sqlite-ytdlp
+      - lean-native-downloader
     paths:
       - "app/**"
       - "build.gradle"
@@ -15,7 +15,7 @@ permissions:
   contents: write
 
 concurrency:
-  group: tdlib-java-native-sqlite-bulk
+  group: tdlib-lean-native-bulk
   cancel-in-progress: false
 
 jobs:
@@ -60,7 +60,7 @@ jobs:
       - name: Upload debug APK as Actions artifact
         uses: actions/upload-artifact@v4
         with:
-          name: tdlib-java-native-sqlite-debug-apk
+          name: tdlib-lean-native-debug-apk
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
 
