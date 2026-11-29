@@ -1,10 +1,10 @@
-name: TDLib Chaquopy Bulk Downloader APK
+name: TDLib Java Native SQLite Bulk Downloader APK
 
 on:
   workflow_dispatch:
   push:
     branches:
-      - instagram-bulk-tdlib-chaquopy
+      - java-native-sqlite-ytdlp
     paths:
       - "app/**"
       - "build.gradle"
@@ -15,7 +15,7 @@ permissions:
   contents: write
 
 concurrency:
-  group: tdlib-chaquopy-bulk
+  group: tdlib-java-native-sqlite-bulk
   cancel-in-progress: false
 
 jobs:
@@ -30,11 +30,6 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
-
-      - name: Set up Python for Chaquopy
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
@@ -65,7 +60,7 @@ jobs:
       - name: Upload debug APK as Actions artifact
         uses: actions/upload-artifact@v4
         with:
-          name: tdlib-chaquopy-bulk-debug-apk
+          name: tdlib-java-native-sqlite-debug-apk
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
 
