@@ -1,14 +1,14 @@
 # TDLib Instagram Bulk Uploader
 
-An Android app for downloading Instagram posts and sending their photos and videos to a Telegram channel in batches. It combines **yt-dlp** for Instagram media extraction, **Chaquopy/Python** for downloading and queue management, and the official **Telegram TDLib** for Telegram account authorization and uploads.
+An Android app for sending Instagram post photos and videos to a Telegram channel in batches without staging complete media files in the app cache. It combines **yt-dlp** for direct media URL extraction, **Chaquopy/Python** for metadata extraction and queue management, and the official **Telegram TDLib** for authorization and uploads.
 
 > This is a development project. Instagram access and Telegram upload behavior can vary by account, network, and platform changes.
 
 ## How it works
 
 1. Paste Instagram post/reel URLs into the app or import a `.txt` file containing URLs. A separate SQLite database is created for each imported batch.
-2. The app processes queued URLs one by one. **yt-dlp** extracts the post's media and downloads the available photos/videos to the app's private storage.
-3. Java passes the downloaded media to TDLib. Photos are sent as Telegram **photos** and videos as Telegram **videos** (not as documents).
+2. The app processes queued URLs one by one. **yt-dlp** extracts direct CDN URLs and metadata only; it does not download the media.
+3. Java passes each URL to TDLib through `InputFileGenerated`. When TDLib requests generation, the app streams the HTTP response directly into TDLib's requested destination file using bounded memory buffers. Photos are sent as Telegram **photos** and videos as Telegram **videos** (not as documents).
 4. Media from a post is sent in Telegram media groups of up to **10 items** per group. The Instagram URL is placed on the first caption line, followed by the extracted post description. A manually entered caption can override the extracted description.
 5. The app waits for TDLib's upload result and records progress and completion in SQLite. Successfully sent groups are checkpointed so completed groups can be skipped when a post is resumed.
 
@@ -16,7 +16,8 @@ An Android app for downloading Instagram posts and sending their photos and vide
 
 - Telegram personal-account authorization through TDLib.
 - Instagram URL extraction from pasted text and TXT files.
-- Single local-file upload and queued bulk Instagram uploads.
+- Queued bulk Instagram uploads using direct media URL streaming into TDLib.
+- No local-file picker or separate full-media download stage.
 - Photo/video detection and the matching Telegram media type.
 - Per-batch SQLite databases with URL status, attempt count, errors, and sent-group checkpoints.
 - Queue recovery after app restart: interrupted work can be resumed; failed items can be retried.
@@ -30,9 +31,9 @@ An Android app for downloading Instagram posts and sending their photos and vide
 | Component | Responsibility |
 |---|---|
 | Java + TDLib 1.8.70 | Telegram authorization, channel handling, sending photos/videos, and upload-state updates |
-| Python 3.11 + Chaquopy 17 | yt-dlp extraction/downloads and bulk workflow logic |
+| Python 3.11 + Chaquopy 17 | yt-dlp direct URL/metadata extraction and bulk workflow logic |
 | Python `sqlite3` | Persistent batches, URL statuses, retry information, and media-group checkpoints |
-| Android app | Login, URL/TXT input, destination channel, captions, progress, logs, and review controls |
+| Android app | Login, URL/TXT input, destination channel, captions, progress, logs, review controls, and streamed TDLib file generation |
 
 ## Build and releases
 
@@ -61,4 +62,4 @@ Keep API credentials, verification codes, session data, and any private cookies 
 
 - Download availability and quality depend on Instagram's access rules and the source post. Private, restricted, removed, or otherwise inaccessible posts may fail.
 - A timeout means the upload result may be unknown; it does **not** prove that Telegram rejected the media. Always inspect the channel before manually retrying an item marked for review.
-- The app stores its queue databases and downloaded media in its private app storage. Uninstalling the app or clearing its data may remove that local state.
+- The app stores queue databases in its private app storage. Complete Instagram media files are not staged in a separate app download folder; TDLib still uses its own requested file path/cache while generating and uploading media. Uninstalling the app or clearing its data may remove local queue/session state.
