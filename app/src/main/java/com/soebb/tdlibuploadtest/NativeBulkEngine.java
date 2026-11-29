@@ -328,7 +328,8 @@ public final class NativeBulkEngine {
         YoutubeDLRequest request=new YoutubeDLRequest(url);
         request.addOption("-J");request.addOption("--no-warnings");
         request.addOption("--socket-timeout","30");request.addOption("--retries","2");
-        YoutubeDLResponse response=YoutubeDL.getInstance().execute(request, "probe-"+UUID.randomUUID().toString());
+        Function3<Float,Long,String,Unit> noProgress=(progress,eta,line)->Unit.INSTANCE;
+        YoutubeDLResponse response=YoutubeDL.getInstance().execute(request, "probe-"+UUID.randomUUID().toString(), noProgress);
         return new JSONObject(response.getOut());
     }
 
@@ -347,13 +348,19 @@ public final class NativeBulkEngine {
         request.addOption("-f","best[height=360]/best[height=480]/best[height=720]/best[height<=360]/best[height<=480]/best[height<=720]/best");
         request.addOption("--merge-output-format","mp4");
         request.addOption("-o",new File(folder,"%(id)s.%(ext)s").getAbsolutePath());
+        Map<String,Integer> progressSteps=new ConcurrentHashMap<>();
         Function3<Float,Long,String,Unit> callback=(progress,eta,line)->{
             if(listener!=null&&progress!=null){
                 int percent=Math.max(0,Math.min(100,progress.intValue()));
                 String fileName="media";
                 Matcher m=Pattern.compile("(?i)destination:\\s*(.+)$").matcher(line==null?"":line);
                 if(m.find())fileName=new File(m.group(1).trim()).getName();
-                listener.onProgress(fileName,percent);
+                int step=percent/10;
+                Integer previous=progressSteps.get(fileName);
+                if(previous==null||step>previous){
+                    progressSteps.put(fileName,step);
+                    listener.onProgress(fileName,Math.min(100,step*10));
+                }
             }
             return Unit.INSTANCE;
         };
