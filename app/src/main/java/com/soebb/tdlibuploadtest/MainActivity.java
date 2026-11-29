@@ -243,10 +243,10 @@ public class MainActivity extends Activity {
 
         // Coalesce bursts: never enqueue one UI runnable per log message.
         synchronized (pendingLogBuffer) {
-            pendingLogBuffer.append(line).append("\\n");
+            pendingLogBuffer.append(line).append("\n");
             if (pendingLogBuffer.length() > MAX_PENDING_LOG_CHARS) {
                 int removeUntil = pendingLogBuffer.length() - MAX_PENDING_LOG_CHARS / 2;
-                int newline = pendingLogBuffer.indexOf("\\n", removeUntil);
+                int newline = pendingLogBuffer.indexOf("\n", removeUntil);
                 pendingLogBuffer.delete(0, newline >= 0 ? newline + 1 : removeUntil);
             }
             if (logDrainScheduled) return;
@@ -263,7 +263,7 @@ public class MainActivity extends Activity {
             logBuffer.append(batch);
             if (logBuffer.length() > MAX_LOG_CHARS) {
                 int removeUntil = logBuffer.length() - MAX_LOG_CHARS;
-                int newline = logBuffer.indexOf("\\n", removeUntil);
+                int newline = logBuffer.indexOf("\n", removeUntil);
                 logBuffer.delete(0, newline >= 0 ? newline + 1 : removeUntil);
             }
             status.setText(logBuffer);
@@ -658,7 +658,7 @@ public class MainActivity extends Activity {
                     codeInfoView.setVisibility(View.VISIBLE);
                     codeInfoView.setText(info == null ? "Telegram is waiting for the email code." :
                         "Email code sent to: " + info.emailAddressPattern +
-                        (info.length > 0 ? "\\nCode length: " + info.length : ""));
+                        (info.length > 0 ? "\nCode length: " + info.length : ""));
                 });
                 log("Telegram is waiting for the email authentication code" +
                     (info == null ? "." : " sent to " + info.emailAddressPattern + "."));
@@ -1058,7 +1058,7 @@ public class MainActivity extends Activity {
                 codeInfoView.setVisibility(View.VISIBLE);
                 codeInfoView.setText(info == null ? "Telegram is waiting for the email code." :
                     "Email code sent to: " + info.emailAddressPattern +
-                    (info.length > 0 ? "\\nCode length: " + info.length : ""));
+                    (info.length > 0 ? "\nCode length: " + info.length : ""));
             });
             log("TDLib is waiting for the email code" + (info == null ? "." : " sent to " + info.emailAddressPattern + "."));
         } else if(o instanceof TdApi.AuthorizationStateReady) {
@@ -1239,7 +1239,7 @@ public class MainActivity extends Activity {
                     while((read=in.read(buffer))!=-1) out.write(buffer,0,read);
                     String text=out.toString("UTF-8");
                     String name="TXT import "+new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm",java.util.Locale.US).format(new java.util.Date());
-                    log("Received links TXT file ("+text.split("\\r?\\n").length+" lines). Creating a separate database.");
+                    log("Received links TXT file ("+text.split("\\r?\n").length+" lines). Creating a separate database.");
                     createBatchFromInput(text,name,false);
                 } catch(Exception error){log("Could not read links file: "+error.getMessage());}
             });
