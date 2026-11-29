@@ -1,4 +1,4 @@
-name: TDLib Chaquopy Bulk Downloader APK
+name: TDLib Direct URL Streaming APK
 
 on:
   workflow_dispatch:
@@ -16,7 +16,7 @@ permissions:
   contents: write
 
 concurrency:
-  group: tdlib-chaquopy-bulk
+  group: tdlib-direct-url-stream
   cancel-in-progress: false
 
 jobs:
