@@ -171,7 +171,7 @@ public final class TdLibGeneratedFileHandler {
         // provide Content-Length and TDLib had been tracking an unknown size.
         final long finishRequestedAt = System.nanoTime();
         try {
-            client.send(new TdApi.SetFileGenerationProgress(id, bytes, bytes), progressResponse -> {
+            client.send(new TdApi.SetFileGenerationProgress(id, total > 0 ? total : bytes, bytes), progressResponse -> {
                 if (job.cancelled.get()) return;
                 if (!(progressResponse instanceof TdApi.Ok)) {
                     String message = responseError("TDLib rejected final generated-file progress", progressResponse);
