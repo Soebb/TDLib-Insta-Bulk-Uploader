@@ -11,6 +11,7 @@ on:
       - tdlib-upload-finalization-fix
       - tdlib-upload-size-diagnostics
       - tdlib-generated-size-hint-fix
+      - tdlib-internal-upload-diagnostics
     paths:
       - "app/**"
       - "build.gradle"
