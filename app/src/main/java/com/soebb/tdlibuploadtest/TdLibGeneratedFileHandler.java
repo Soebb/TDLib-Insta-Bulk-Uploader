@@ -171,8 +171,8 @@ public final class TdLibGeneratedFileHandler {
         long now = android.os.SystemClock.elapsedRealtime();
         int previousPercent = job.lastProgressCallbackPercent;
         long previousTime = job.lastProgressCallbackAtMs;
-        if (percent >= 100 || previousPercent < 0 || percent / 5 > previousPercent / 5
-                || now - previousTime >= 2000L) {
+        // Keep UI/log callbacks bounded: at most one update per 10% plus the final 100%.
+        if (percent >= 100 || previousPercent < 0 || percent / 10 > previousPercent / 10) {
             job.lastProgressCallbackPercent = percent;
             job.lastProgressCallbackAtMs = now;
             return true;
