@@ -5,6 +5,7 @@ on:
   push:
     branches:
       - instagram-bulk-tdlib-chaquopy
+      - tdlib-direct-url-upload
     paths:
       - "app/**"
       - "build.gradle"
