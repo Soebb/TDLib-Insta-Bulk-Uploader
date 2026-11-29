@@ -10,6 +10,7 @@ on:
       - tdlib-buffered-stream-upload
       - tdlib-upload-finalization-fix
       - tdlib-upload-size-diagnostics
+      - tdlib-generated-size-hint-fix
     paths:
       - "app/**"
       - "build.gradle"
