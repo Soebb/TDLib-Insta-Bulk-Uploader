@@ -19,6 +19,7 @@ import org.drinkless.tdlib.TdApi;
 import java.io.*;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.HashSet;
 import java.util.HashMap;
 import java.util.ArrayList;
@@ -46,6 +47,10 @@ public class MainActivity extends Activity {
     private boolean logDrainScheduled = false;
     private static final int MAX_LOG_CHARS = 24000;
     private static final int MAX_PENDING_LOG_CHARS = 12000;
+    // Capture only a bounded subset of TDLib's internal uploader/network diagnostics.
+    private final AtomicInteger tdlibUploadDiagnosticLogCount = new AtomicInteger(0);
+    private volatile boolean tdlibUploadDiagnosticCaptureActive = false;
+    private static final int MAX_TDLIB_UPLOAD_DIAGNOSTIC_LINES = 120;
     private volatile boolean isSignedIn = false;
     private boolean uploadInProgress = false;
     private int uploadFileId = 0;
@@ -279,6 +284,35 @@ public class MainActivity extends Activity {
             }
             status.setText(logBuffer);
         });
+    }
+
+    private void configureTdLibUploadDiagnostics() {
+        try {
+            Client.setLogMessageHandler(5, (verbosityLevel, message) -> {
+                if (!tdlibUploadDiagnosticCaptureActive || message == null) return;
+                String lower = message.toLowerCase(java.util.Locale.ROOT);
+                boolean relevant = lower.contains("upload") || lower.contains("part")
+                    || lower.contains("fileuploader") || lower.contains("netquery")
+                    || lower.contains("timeout") || lower.contains("error")
+                    || lower.contains("failed") || lower.contains("retry")
+                    || lower.contains("cancel");
+                if (!relevant) return;
+                int count = tdlibUploadDiagnosticLogCount.incrementAndGet();
+                if (count <= MAX_TDLIB_UPLOAD_DIAGNOSTIC_LINES) {
+                    log("TDLib internal L" + verbosityLevel + ": " + message);
+                } else if (count == MAX_TDLIB_UPLOAD_DIAGNOSTIC_LINES + 1) {
+                    log("TDLib internal upload diagnostics capped at " + MAX_TDLIB_UPLOAD_DIAGNOSTIC_LINES + " lines for this media item.");
+                }
+            });
+            // Keep unrelated TDLib logs quiet; enable detailed logs only for the two
+            // source areas needed to diagnose generated-file upload and its network queries.
+            Client.execute(new TdApi.SetLogVerbosityLevel(2));
+            Client.execute(new TdApi.SetLogTagVerbosityLevel("file_loader", 5));
+            Client.execute(new TdApi.SetLogTagVerbosityLevel("net_query", 5));
+            log("Filtered TDLib uploader/network diagnostics configured.");
+        } catch (Throwable error) {
+            log("Could not configure TDLib internal diagnostics: " + error.getMessage());
+        }
     }
 
     private void setLoginUiVisible(boolean visible) {
@@ -588,6 +622,7 @@ public class MainActivity extends Activity {
             waitingForEmailCode = false;
             waitingForPassword = false;
             log(requestLogin ? "Connecting to Telegram..." : "Restoring saved Telegram session...");
+            configureTdLibUploadDiagnostics();
             client = Client.create(this::onUpdate, null, null);
         } catch (Throwable e) {
             log("TDLib initialization failed: " + e.getMessage());
@@ -792,6 +827,8 @@ public class MainActivity extends Activity {
 
     private void trackGeneratedFile(String url, String destinationPath) {
         if (url == null || destinationPath == null) return;
+        tdlibUploadDiagnosticLogCount.set(0);
+        tdlibUploadDiagnosticCaptureActive = true;
         long size = 1L;
         try { for (int i=0; bulkCurrentMedia!=null && i<bulkCurrentMedia.length(); i++) {
             JSONObject item=bulkCurrentMedia.optJSONObject(i);
