@@ -252,7 +252,7 @@ public final class NativeBulkEngine {
 
     public void markChunkSent(String path,String url,int number,String signature) {
         SQLiteDatabase db=open(path);
-        try {db.execSQL("INSERT INTO chunks(url,chunk_no,signature,status) VALUES(?,?,?,'sent') ON CONFLICT(url,chunk_no) DO UPDATE SET signature=excluded.signature,status='sent',updated_at=CURRENT_TIMESTAMP",new Object[]{url,number,signature});}
+        try {db.execSQL("INSERT OR REPLACE INTO chunks(url,chunk_no,signature,status,updated_at) VALUES(?,?,?,'sent',CURRENT_TIMESTAMP)",new Object[]{url,number,signature});}
         finally {db.close();}
     }
 
@@ -340,9 +340,9 @@ public final class NativeBulkEngine {
         List<JSONObject> entries=flatten(info);
         if(entries.isEmpty())throw new IOException("No Instagram media found");
         YoutubeDLRequest request=new YoutubeDLRequest(url);
-        request.addOption("--no-warnings");request.addOption("--no-mtime");request.addOption("--newline");
+        request.addOption("--no-warnings");request.addOption("--no-mtime");request.addOption("--continue");request.addOption("--newline");
         request.addOption("--retries","2");request.addOption("--fragment-retries","2");
-        request.addOption("--socket-timeout","30");
+        request.addOption("--socket-timeout","30");request.addOption("-N","4");request.addOption("--progress-delta","0.5");
         request.addOption("--downloader","libaria2c.so");
         request.addOption("--downloader","dash,m3u8:native");
         request.addOption("-f","best[height=360]/best[height=480]/best[height=720]/best[height<=360]/best[height<=480]/best[height<=720]/best");
