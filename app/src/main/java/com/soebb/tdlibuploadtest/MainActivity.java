@@ -82,7 +82,7 @@ public class MainActivity extends Activity {
     private volatile boolean waitingForPassword = false;
     private boolean loginRequested = false;
     private SharedPreferences preferences;
-    private PythonBulkEngine bulkEngine;
+    private NativeBulkEngine bulkEngine;
     private volatile boolean bulkUploadRunning = false;
     private volatile boolean bulkStopRequested = false;
     private volatile boolean bulkPostLoadInProgress = false;
@@ -308,10 +308,10 @@ public class MainActivity extends Activity {
     private void initializeBulkEngine() {
         io.execute(() -> {
             try {
-                bulkEngine = new PythonBulkEngine(this);
+                bulkEngine = new NativeBulkEngine(this);
                 refreshBatchListOnIo("");
-                log("Python/Chaquopy initialized. No database is created until links are imported.");
-            } catch (Throwable error) { log("Python engine initialization failed: " + error.getMessage()); }
+                log("Native Java SQLite and youtubedl-android initialized. No database is created until links are imported.");
+            } catch (Throwable error) { log("Native bulk engine initialization failed: " + error.getMessage()); }
         });
     }
 
@@ -329,7 +329,7 @@ public class MainActivity extends Activity {
 
     private void refreshBatchListOnIo(String preferredPath) {
         try {
-            if (bulkEngine == null) bulkEngine = new PythonBulkEngine(this);
+            if (bulkEngine == null) bulkEngine = new NativeBulkEngine(this);
             JSONArray array = new JSONArray(bulkEngine.listBatches());
             ArrayList<BatchItem> loaded = new ArrayList<>();
             ArrayList<BatchItem> successful = new ArrayList<>();
@@ -500,7 +500,7 @@ public class MainActivity extends Activity {
         if (bulkUploadRunning) { log("Cannot import a new batch while uploading is active."); return; }
         io.execute(() -> {
             try {
-                if (bulkEngine == null) bulkEngine = new PythonBulkEngine(this);
+                if (bulkEngine == null) bulkEngine = new NativeBulkEngine(this);
                 JSONObject created = new JSONObject(bulkEngine.createBatch(text, name));
                 if (!created.optBoolean("created")) { log("No valid Instagram links found; no database was created."); return; }
                 String path=created.getString("database"); selectedDatabasePath=path;
