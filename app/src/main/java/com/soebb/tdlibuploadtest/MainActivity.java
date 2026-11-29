@@ -1401,7 +1401,11 @@ public class MainActivity extends Activity {
         TdApi.FormattedText caption=captionText==null||captionText.isEmpty()?null:new TdApi.FormattedText(captionText,new TdApi.TextEntity[0]);
         int width=meta.optInt("width",0), height=meta.optInt("height",0);
         String mediaUrl=meta.optString("url",""); long expectedSize=Math.max(0L,meta.optLong("filesize",0L));
-        TdApi.InputFileGenerated generatedFile=new TdApi.InputFileGenerated(mediaUrl,TdLibGeneratedFileHandler.CONVERSION,expectedSize);
+        String safeId=meta.optString("id","instagram-media").replaceAll("[^A-Za-z0-9_-]","_");
+        String extension=meta.optString("ext",meta.optBoolean("is_video",false)?"mp4":"jpg").replaceAll("[^A-Za-z0-9]","");
+        if(extension.isEmpty())extension=meta.optBoolean("is_video",false)?"mp4":"jpg";
+        String originalPath="/instagram_media/"+safeId+"."+extension;
+        TdApi.InputFileGenerated generatedFile=new TdApi.InputFileGenerated(originalPath,TdLibGeneratedFileHandler.conversionForUrl(mediaUrl),expectedSize);
         if(meta.optBoolean("is_video",false)) {
             TdApi.InputVideo video=new TdApi.InputVideo();
             video.video=generatedFile;
