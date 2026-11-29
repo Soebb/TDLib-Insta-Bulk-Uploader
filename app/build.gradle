@@ -1,10 +1,12 @@
 plugins {
     id 'com.android.application'
-    id 'com.chaquo.python'
 }
 
 dependencies {
     implementation 'androidx.annotation:annotation:1.9.1'
+    implementation 'io.github.junkfood02.youtubedl-android:library:0.18.1'
+    implementation 'io.github.junkfood02.youtubedl-android:ffmpeg:0.18.1'
+    implementation 'io.github.junkfood02.youtubedl-android:aria2c:0.18.1'
 }
 
 android {
@@ -22,13 +24,7 @@ android {
         sourceCompatibility JavaVersion.VERSION_17
         targetCompatibility JavaVersion.VERSION_17
     }
-}
-
-chaquopy {
-    defaultConfig {
-        version = "3.11"
-        pip {
-            install "yt-dlp==2026.11.23"
-        }
+    packaging {
+        jniLibs { useLegacyPackaging true }
     }
 }
