@@ -1540,7 +1540,7 @@ public class MainActivity extends Activity {
     private TdApi.InputMessageContent buildBulkContent(JSONObject meta, String captionText) throws Exception {
         TdApi.FormattedText caption=captionText==null||captionText.isEmpty()?null:new TdApi.FormattedText(captionText,new TdApi.TextEntity[0]);
         int width=meta.optInt("width",0), height=meta.optInt("height",0);
-        String mediaUrl=meta.optString("url",""); long expectedSize=0L;
+        String mediaUrl=meta.optString("url",""); long expectedSize=Math.max(0L,meta.optLong("filesize",0L));
         TdApi.InputFileGenerated generatedFile=new TdApi.InputFileGenerated(mediaUrl,"#url#",expectedSize);
         if(meta.optBoolean("is_video",false)) {
             TdApi.InputVideo video=new TdApi.InputVideo();
