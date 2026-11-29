@@ -42,6 +42,10 @@ public class MainActivity extends Activity {
     private ProgressBar uploadProgress;
     private TextView uploadProgressText;
     private final StringBuilder logBuffer = new StringBuilder();
+    private final StringBuilder pendingLogBuffer = new StringBuilder();
+    private boolean logDrainScheduled = false;
+    private static final int MAX_LOG_CHARS = 24000;
+    private static final int MAX_PENDING_LOG_CHARS = 12000;
     private volatile boolean isSignedIn = false;
     private boolean uploadInProgress = false;
     private int uploadFileId = 0;
@@ -233,21 +237,36 @@ public class MainActivity extends Activity {
         Button b=new Button(this); b.setText(text); b.setOnClickListener(click); root.addView(b); return b;
     }
     private void log(String message) {
-        String line = new java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US).format(new java.util.Date()) + " " + message;
+        String line = new java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US)
+            .format(new java.util.Date()) + " " + message;
         android.util.Log.i("TDLibUploadTest", message);
-        runOnUiThread(() -> {
-            logBuffer.append(line).append("\n");
-            // Preserve the opening context and recent activity, while bounding memory use.
-            String[] lines = logBuffer.toString().split("\n");
-            if (lines.length > 300) {
-                StringBuilder compact = new StringBuilder();
-                for (int i = 0; i < 30; i++) compact.append(lines[i]).append("\n");
-                compact.append("... older middle log entries omitted ...\n");
-                for (int i = lines.length - 269; i < lines.length; i++) compact.append(lines[i]).append("\n");
-                logBuffer.setLength(0);
-                logBuffer.append(compact);
+
+        // Coalesce bursts: never enqueue one UI runnable per log message.
+        synchronized (pendingLogBuffer) {
+            pendingLogBuffer.append(line).append("\\n");
+            if (pendingLogBuffer.length() > MAX_PENDING_LOG_CHARS) {
+                int removeUntil = pendingLogBuffer.length() - MAX_PENDING_LOG_CHARS / 2;
+                int newline = pendingLogBuffer.indexOf("\\n", removeUntil);
+                pendingLogBuffer.delete(0, newline >= 0 ? newline + 1 : removeUntil);
             }
-            status.setText(logBuffer.toString());
+            if (logDrainScheduled) return;
+            logDrainScheduled = true;
+        }
+
+        mainHandler.post(() -> {
+            String batch;
+            synchronized (pendingLogBuffer) {
+                batch = pendingLogBuffer.toString();
+                pendingLogBuffer.setLength(0);
+                logDrainScheduled = false;
+            }
+            logBuffer.append(batch);
+            if (logBuffer.length() > MAX_LOG_CHARS) {
+                int removeUntil = logBuffer.length() - MAX_LOG_CHARS;
+                int newline = logBuffer.indexOf("\\n", removeUntil);
+                logBuffer.delete(0, newline >= 0 ? newline + 1 : removeUntil);
+            }
+            status.setText(logBuffer);
         });
     }
 
