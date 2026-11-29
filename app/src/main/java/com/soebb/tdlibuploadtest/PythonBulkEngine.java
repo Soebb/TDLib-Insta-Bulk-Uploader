@@ -12,16 +12,13 @@ import java.io.File;
 public final class PythonBulkEngine {
     private final PyObject module;
     private final String databaseDirectory;
-    private final String downloadPath;
 
     public PythonBulkEngine(Context context) {
         Context app = context.getApplicationContext();
         if (!Python.isStarted()) Python.start(new AndroidPlatform(app));
         module = Python.getInstance().getModule("bulk_downloader");
         File root = new File(app.getFilesDir(), "bulk-downloader");
-        File downloads = new File(root, "downloads");
         databaseDirectory = new File(root, "databases").getAbsolutePath();
-        downloadPath = downloads.getAbsolutePath();
         // Deliberately do not create a database here. A DB is created only
         // when the user supplies a non-empty link batch.
     }
@@ -43,12 +40,8 @@ public final class PythonBulkEngine {
         PyObject value = module.callAttr("next_pending", databasePath);
         return value == null || "None".equals(value.toString()) ? null : value.toString();
     }
-    public interface DownloadProgressListener {
-        void onProgress(String fileName, int percent);
-    }
-
-    public String downloadPost(String url, DownloadProgressListener listener) {
-        return module.callAttr("download_post", url, downloadPath, listener).toString();
+    public String inspectPost(String url) {
+        return module.callAttr("inspect_post_json", url).toString();
     }
     public String sentChunks(String databasePath, String url) {
         return module.callAttr("sent_chunks_json", databasePath, url).toString();
@@ -82,8 +75,5 @@ public final class PythonBulkEngine {
     }
     public void markChunkSent(String databasePath, String url, int number, String signature) {
         module.callAttr("mark_chunk_sent", databasePath, url, number, signature);
-    }
-    public void cleanup(String url) {
-        module.callAttr("cleanup_post", url, downloadPath);
     }
 }
