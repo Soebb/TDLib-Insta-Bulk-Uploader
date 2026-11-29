@@ -21,7 +21,8 @@ public final class TdLibGeneratedFileHandler {
     public interface Listener {
         void onStarted(String url, String destinationPath);
         void onProgress(String url, long downloaded, long total);
-        void onFinished(String url, long bytes);
+        void onStreamCompleted(String url, long bytes, long streamElapsedMs);
+        void onGenerationFinishResult(String url, long finishRequestElapsedMs, boolean success, String error);
         void onError(String url, String error);
     }
     private static final class Job {
@@ -52,6 +53,7 @@ public final class TdLibGeneratedFileHandler {
     }
     private void stream(long id,String url,String path,Job job) {
         File destination=new File(path); long count=0L,total=0L; boolean done=false;
+        final long streamStartedAt=System.nanoTime();
         try {
             File parent=destination.getParentFile();
             if(parent!=null&&!parent.exists()&&!parent.mkdirs())throw new IllegalStateException("Cannot create TDLib destination directory.");
@@ -76,8 +78,26 @@ public final class TdLibGeneratedFileHandler {
             }
             if(job.cancelled.get())throw new InterruptedException("TDLib cancelled file generation.");
             client.send(new TdApi.SetFileGenerationProgress(id,total>0?total:count,count),ignored->{});
-            client.send(new TdApi.FinishFileGeneration(id,null),ignored->{});
-            done=true; listener.onFinished(url,count);
+            done=true;
+            long streamElapsedMs=(System.nanoTime()-streamStartedAt)/1_000_000L;
+            listener.onStreamCompleted(url,count,streamElapsedMs);
+            final long finishRequestedAt=System.nanoTime();
+            try {
+                client.send(new TdApi.FinishFileGeneration(id,null),response -> {
+                    long finishElapsedMs=(System.nanoTime()-finishRequestedAt)/1_000_000L;
+                    if(response instanceof TdApi.Error) {
+                        listener.onGenerationFinishResult(url,finishElapsedMs,false,((TdApi.Error)response).message);
+                    } else if(response instanceof TdApi.Ok) {
+                        listener.onGenerationFinishResult(url,finishElapsedMs,true,null);
+                    } else {
+                        listener.onGenerationFinishResult(url,finishElapsedMs,false,
+                            "Unexpected TDLib response: "+(response==null?"null":response.getClass().getSimpleName()));
+                    }
+                });
+            } catch(Throwable finishError) {
+                String message=finishError.getMessage()==null?finishError.getClass().getSimpleName():finishError.getMessage();
+                listener.onGenerationFinishResult(url,(System.nanoTime()-finishRequestedAt)/1_000_000L,false,message);
+            }
         } catch(InterruptedException cancelled){Thread.currentThread().interrupt();}
         catch(Throwable error){
             if(!job.cancelled.get()){
