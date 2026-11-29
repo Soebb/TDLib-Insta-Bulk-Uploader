@@ -9,6 +9,7 @@ on:
       - tdlib-upload-timing-diagnostics
       - tdlib-buffered-stream-upload
       - tdlib-upload-finalization-fix
+      - tdlib-upload-size-diagnostics
     paths:
       - "app/**"
       - "build.gradle"
