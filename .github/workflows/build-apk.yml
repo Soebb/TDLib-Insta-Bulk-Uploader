@@ -8,6 +8,7 @@ on:
       - tdlib-direct-url-upload
       - tdlib-upload-timing-diagnostics
       - tdlib-buffered-stream-upload
+      - tdlib-upload-finalization-fix
     paths:
       - "app/**"
       - "build.gradle"
