@@ -6,6 +6,7 @@ on:
     branches:
       - instagram-bulk-tdlib-chaquopy
       - tdlib-direct-url-upload
+      - tdlib-upload-timing-diagnostics
     paths:
       - "app/**"
       - "build.gradle"
