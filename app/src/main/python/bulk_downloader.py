@@ -1,9 +1,7 @@
 """Instagram bulk downloader with one SQLite database per imported link batch."""
 import hashlib
 import json
-import os
 import re
-import shutil
 import sqlite3
 import time
 import uuid
@@ -11,10 +9,6 @@ from pathlib import Path
 
 import yt_dlp
 
-FORMAT = (
-    "best[height=360]/best[height=480]/best[height=720]/"
-    "best[height<=360]/best[height<=480]/best[height<=720]/best"
-)
 URL_PATTERN = re.compile(r"https?://(?:www\.)?(?:instagram\.com|instagr\.am)/[^\s<>]+", re.IGNORECASE)
 
 
@@ -360,6 +354,9 @@ def _media_items(info):
             "height": int(selected.get("height") or entry.get("height") or 0),
             "duration": int(entry.get("duration") or 0),
             "ext": selected.get("ext") or entry.get("ext") or "",
+            "url": media_url,
+            "filesize": int(selected.get("filesize") or selected.get("filesize_approx") or entry.get("filesize") or entry.get("filesize_approx") or 0),
+            "mime_type": selected.get("mime_type") or entry.get("mime_type") or "",
         })
     return result
 
@@ -403,100 +400,8 @@ def chunk_plan(media_items, sent_chunks_json="{}"):
     return plan
 
 
-def download_post(url, download_root, progress_listener=None):
-    key = hashlib.sha1(url.encode()).hexdigest()[:16]
-    folder = Path(download_root) / key
-    folder.mkdir(parents=True, exist_ok=True)
-    progress_steps = {}
-
-    def progress_hook(data):
-        if progress_listener is None:
-            return
-        status = data.get("status")
-        info = data.get("info_dict") or {}
-        filename = Path(data.get("filename") or data.get("tmpfilename") or info.get("id") or "media").name
-        key = str(info.get("id") or filename)
-        if status == "downloading":
-            total = data.get("total_bytes") or data.get("total_bytes_estimate")
-            downloaded = data.get("downloaded_bytes") or 0
-            if total:
-                percent = int(min(100, downloaded * 100 / max(1, total)))
-            else:
-                fragment_index = data.get("fragment_index")
-                fragment_count = data.get("fragment_count")
-                if fragment_index and fragment_count:
-                    percent = int(min(100, fragment_index * 100 / max(1, fragment_count)))
-                else:
-                    return
-            step = percent // 10
-            previous_step = progress_steps.get(key, 0)
-            for completed_step in range(previous_step + 1, step + 1):
-                progress_listener.onProgress(filename, min(100, completed_step * 10))
-            if step > previous_step:
-                progress_steps[key] = step
-        elif status == "finished" and progress_steps.get(key, 0) < 10:
-            progress_steps[key] = 10
-            progress_listener.onProgress(filename, 100)
-
-    options = {
-        "outtmpl": str(folder / "%(id)s.%(ext)s"), "format": FORMAT,
-        "noplaylist": False, "ignoreerrors": False, "quiet": True,
-        "no_warnings": True, "retries": 2, "fragment_retries": 2,
-        "socket_timeout": 30, "merge_output_format": "mp4",
-        "progress_hooks": [progress_hook] if progress_listener is not None else [],
-    }
-    with yt_dlp.YoutubeDL(options) as ydl:
-        info = ydl.extract_info(url, download=True)
-        if not info:
-            raise RuntimeError("yt-dlp returned no downloaded media")
-        entries = _flatten(info)
-        paths = []
-        for entry in entries:
-            candidates = [
-                Path(item["filepath"]) for item in entry.get("requested_downloads", [])
-                if item.get("filepath")
-            ]
-            if entry.get("filepath"):
-                candidates.append(Path(entry["filepath"]))
-            candidates.extend(folder.glob(f"{entry.get('id', '')}.*"))
-            found = next((path for path in candidates if path.is_file()), None)
-            if found and found not in paths:
-                paths.append(found)
-        if len(paths) != len(entries):
-            remaining = [
-                path for path in sorted(folder.iterdir())
-                if path.is_file() and path not in paths
-                and not path.name.endswith((".part", ".ytdl"))
-            ]
-            paths.extend(remaining[:len(entries) - len(paths)])
-    if not paths:
-        raise RuntimeError("No downloaded media files were found")
-    media = _media_items(info)
-    if len(media) != len(paths):
-        media = media[:len(paths)]
-        while len(media) < len(paths):
-            path = paths[len(media)]
-            media.append({
-                "id": path.stem,
-                "is_video": path.suffix.lower() in (
-                    ".mp4", ".m4v", ".mov", ".webm", ".mkv", ".avi",
-                    ".3gp", ".mpeg", ".mpg", ".ts", ".mts", ".m2ts",
-                    ".ogv", ".vob", ".flv", ".wmv",
-                ),
-                "width": 0, "height": 0, "duration": 0, "ext": path.suffix.lstrip("."),
-            })
-    description = info.get("description") or next(
-        (entry.get("description") for entry in entries if entry.get("description")), ""
-    )
-    return json.dumps({
-        "files": [str(path) for path in paths], "media": media,
-        "caption": (description or "").strip(),
-    }, ensure_ascii=False)
-
-
-def cleanup_post(url, download_root):
-    key = hashlib.sha1(url.encode()).hexdigest()[:16]
-    shutil.rmtree(Path(download_root) / key, ignore_errors=True)
+def inspect_post_json(url):
+    return json.dumps(inspect_post(url), ensure_ascii=False)
 
 
 def create_batch_json(database_directory, text, display_name=None):
