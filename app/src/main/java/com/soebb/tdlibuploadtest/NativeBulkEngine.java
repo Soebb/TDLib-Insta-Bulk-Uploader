@@ -339,6 +339,7 @@ public final class NativeBulkEngine {
         request.addOption("--no-warnings");request.addOption("--no-mtime");request.addOption("--continue");request.addOption("--newline");
         request.addOption("--retries","2");request.addOption("--fragment-retries","2");
         request.addOption("--socket-timeout","30");request.addOption("-N","4");request.addOption("--progress-delta","0.5");
+        // Use yt-dlp's built-in DASH/HLS downloader; no external Aria2 or FFmpeg binary is required.
         request.addOption("--downloader","dash,m3u8:native");
         request.addOption("-f","best[height=360]/best[height=480]/best[height=720]/best[height<=360]/best[height<=480]/best[height<=720]/best");
         request.addOption("-o",new File(folder,"%(id)s.%(ext)s").getAbsolutePath());
