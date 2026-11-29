@@ -324,6 +324,8 @@ public final class NativeBulkEngine {
         YoutubeDLRequest request=new YoutubeDLRequest(url);
         request.addOption("-J");request.addOption("--no-warnings");
         request.addOption("--socket-timeout","30");request.addOption("--retries","2");
+        // Reduce Instagram request bursts during metadata extraction to lower rate-limit risk.
+        request.addOption("--sleep-requests","2");request.addOption("--extractor-retries","3");
         Function3<Float,Long,String,Unit> noProgress=(progress,eta,line)->Unit.INSTANCE;
         YoutubeDLResponse response=YoutubeDL.getInstance().execute(request, "probe-"+UUID.randomUUID().toString(), noProgress);
         return new JSONObject(response.getOut());
@@ -339,6 +341,9 @@ public final class NativeBulkEngine {
         request.addOption("--no-warnings");request.addOption("--no-mtime");request.addOption("--continue");request.addOption("--newline");
         request.addOption("--retries","2");request.addOption("--fragment-retries","2");
         request.addOption("--socket-timeout","30");request.addOption("-N","4");request.addOption("--progress-delta","0.5");
+        // Throttle extractor requests and add extractor-level retries for transient Instagram rate limits.
+        request.addOption("--sleep-requests","2");request.addOption("--sleep-interval","3");request.addOption("--max-sleep-interval","6");
+        request.addOption("--extractor-retries","3");
         // Use yt-dlp's built-in DASH/HLS downloader; no external Aria2 or FFmpeg binary is required.
         request.addOption("--downloader","dash,m3u8:native");
         request.addOption("-f","best[height=360]/best[height=480]/best[height=720]/best[height<=360]/best[height<=480]/best[height<=720]/best");
